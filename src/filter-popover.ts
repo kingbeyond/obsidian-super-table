@@ -387,30 +387,23 @@ class FilterPopover {
       this.setSelectorValue(button, selected, options()); choose(selected);
     }, draft);
     let suppressPointerClick = false;
-    let pointerClickTimer: number | undefined;
-    let pointerActivationSequence = 0;
     button.addEventListener("pointerdown", (event) => {
       if (event.button !== 0) return;
+      // An upward-opening menu can cover the button before pointerup, sending click to an outside ancestor.
+      button.setPointerCapture?.(event.pointerId);
       suppressPointerClick = true;
-      const sequence = ++pointerActivationSequence;
-      if (pointerClickTimer !== undefined) button.ownerDocument.defaultView?.clearTimeout(pointerClickTimer);
-      pointerClickTimer = button.ownerDocument.defaultView?.setTimeout(() => {
-        if (sequence === pointerActivationSequence) { suppressPointerClick = false; pointerClickTimer = undefined; }
-      }, 1000);
       button.ownerDocument.defaultView?.queueMicrotask(() => {
-        if (sequence === pointerActivationSequence && button.isConnected && !this.closed) open();
+        if (suppressPointerClick && button.isConnected && !this.closed) open();
       });
     });
+    button.addEventListener("pointercancel", () => { suppressPointerClick = false; });
     // Menu's window mousedown/click listeners would dismiss the menu opened by this pointerdown.
     button.addEventListener("mousedown", (event) => event.stopPropagation());
     button.onclick = (event) => {
       event.stopPropagation();
-      if (suppressPointerClick) {
-        suppressPointerClick = false;
-        if (pointerClickTimer !== undefined) button.ownerDocument.defaultView?.clearTimeout(pointerClickTimer);
-        pointerClickTimer = undefined; return;
-      }
-      open();
+      const alreadyActivated = suppressPointerClick && event.detail > 0;
+      suppressPointerClick = false;
+      if (!alreadyActivated) open();
     };
     button.onkeydown = (event) => {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); open(); }
@@ -422,8 +415,9 @@ class FilterPopover {
     if (this.selectMenu?.trigger === trigger) { this.closeSelectMenu(true); return; }
     this.closeSelectMenu(); this.closePicker();
     const menu = new Menu().setUseNativeMenu(false);
-    for (const option of options) menu.addItem((item) => {
-      configMenuItem(item, option.label, option.icon).setChecked(option.value === trigger.value).onClick(() => choose(option.value));
+    const marker = makeId("filter-menu-anchor");
+    for (const [index, option] of options.entries()) menu.addItem((item) => {
+      configMenuItem(item, option.label, option.icon, index === 0 ? marker : undefined).setChecked(option.value === trigger.value).onClick(() => choose(option.value));
     });
     this.selectMenu = { menu, draft, trigger }; trigger.setAttribute("aria-expanded", "true");
     showMenu(menu, trigger, undefined, () => {
@@ -436,6 +430,14 @@ class FilterPopover {
         if (this.hostDismissedMenu === dismissed) this.hostDismissedMenu = null;
       }, 0);
     });
+    const menuElement = trigger.ownerDocument.getElementById(marker)?.closest<HTMLElement>(".menu");
+    if (menuElement) {
+      const menuRect = menuElement.getBoundingClientRect();
+      const triggerRect = trigger.getBoundingClientRect();
+      if (menuRect.top < triggerRect.bottom && menuRect.bottom > triggerRect.top && triggerRect.top >= menuRect.height + 8) {
+        menuElement.style.top = `${Math.round(triggerRect.top - menuRect.height - 4)}px`;
+      }
+    }
   }
   drawValueChoice(trigger: HTMLButtonElement, draft: Draft, field: Field): void {
     trigger.replaceChildren();

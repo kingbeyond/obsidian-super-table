@@ -72,6 +72,8 @@ Links and attachment references do not update automatically when files are renam
 
 Select a cell and open its dropdown to choose options. Click a selected option again to deselect it, or use a tag's `×` to remove it.
 
+On desktop, double-click empty space in the cell or an option label to open the option list. Double-clicking the dropdown, a tag's `×`, or a row action button keeps that button's behavior without opening an extra list.
+
 Use **Edit options…** to rename, recolor, or delete options. On desktop, drag option rows to reorder them.
 
 ### Dates and links

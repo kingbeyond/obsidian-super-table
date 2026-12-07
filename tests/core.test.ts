@@ -4591,6 +4591,88 @@ test("[interaction] cell selection does not open a menu, save or rebuild; focus 
   assert.equal(ui.saved()?.records[0].values[ui.table.fields[1].id], "");
   assert.equal(ui.root.querySelector(".is-cell-active .tb-choice-label"), null); ui.cleanup();
 });
+test("[interaction][fields] double-clicking choice cell content opens options without changing values", async () => {
+  for (const type of ["select", "status", "multiselect"] as const) {
+    for (const empty of [false, true]) for (const targetKind of ["cell", "wrapper", "label"] as const) {
+      if (empty && targetKind === "label") continue;
+      const table = fixture(); const field = table.fields[1]; field.type = type;
+      table.records.forEach((row) => { row.values[field.id] = empty ? type === "multiselect" ? [] : "" : type === "multiselect" ? [field.options![0].id] : field.options![0].id; });
+      const ui = mount(table);
+      const host = document.createElement("div"); host.setAttribute("contenteditable", "true");
+      document.body.append(host); host.append(ui.root);
+      try {
+        const cell = ui.root.querySelector<HTMLTableCellElement>(`td[data-field-id="${field.id}"]`)!;
+        const target = targetKind === "cell" ? cell : targetKind === "wrapper"
+          ? cell.querySelector<HTMLElement>(".tb-choice, .tb-tags")! : cell.querySelector<HTMLElement>(".tb-pill > span")!;
+        const menusBefore = shownMenus.length;
+        pointerClick(target);
+        assert.equal(shownMenus.length, menusBefore);
+        assert.equal(document.querySelector(".tb-multiselect-picker"), null, "a single click only selects the cell");
+        target.dispatchEvent(new dom.window.Event("pointerdown", { bubbles: true }));
+        const press = new dom.window.MouseEvent("mousedown", { bubbles: true, cancelable: true, detail: 2 });
+        target.dispatchEvent(press);
+        assert.equal(press.defaultPrevented, true, "the second press must not select label text or move the editor caret");
+        target.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, detail: 2 }));
+        const doubleClick = new dom.window.MouseEvent("dblclick", { bubbles: true, cancelable: true, detail: 2 });
+        target.dispatchEvent(doubleClick);
+        assert.equal(doubleClick.defaultPrevented, true);
+        assert.equal(ui.saved(), null, "opening the list does not save a value");
+        if (type === "multiselect") {
+          assert.equal(shownMenus.length, menusBefore);
+          const panel = document.querySelector(".tb-multiselect-picker")!;
+          assert.ok(panel);
+          const trigger = cell.querySelector("[data-choice-trigger]")!;
+          assert.equal(trigger.getAttribute("aria-controls"), panel.id);
+          assert.equal(trigger.getAttribute("aria-expanded"), "true");
+          const option = panel.querySelector<HTMLButtonElement>(".tb-multiselect-option")!;
+          assert.equal(option.getAttribute("aria-checked"), String(!empty));
+          click(option); await settle();
+          assert.deepEqual(ui.saved()?.records[0].values[field.id], empty ? [field.options![0].id] : []);
+          assert.equal(document.querySelector(".tb-multiselect-picker"), panel, "continuous selection remains available");
+          panel.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+          assert.equal(document.querySelector(".tb-multiselect-picker"), null);
+          assert.equal(document.activeElement?.getAttribute("data-choice-trigger"), "true");
+        } else {
+          assert.equal(shownMenus.length, menusBefore + 1, "the menu opens exactly once");
+          shownMenus.at(-1)!.items.find((item) => item.section === "super-table-choices")!.action!({});
+          await settle();
+          assert.equal(ui.saved()?.records[0].values[field.id], field.options![0].id);
+        }
+      } finally { ui.cleanup(); host.remove(); }
+    }
+  }
+});
+test("[interaction][fields] choice cell double-clicks leave dropdown and remove controls in charge", async () => {
+  for (const type of ["select", "status", "multiselect"] as const) {
+    const table = fixture(); const field = table.fields[1]; field.type = type;
+    table.records.forEach((row) => { row.values[field.id] = type === "multiselect" ? field.options!.map((option) => option.id) : field.options![0].id; });
+    const ui = mount(table);
+    try {
+      const cell = () => ui.root.querySelector<HTMLTableCellElement>(`td[data-field-id="${field.id}"]`)!;
+      pointerClick(cell());
+      const menusBefore = shownMenus.length;
+      const doubleClick = (target: Element) => {
+        const event = new dom.window.MouseEvent("dblclick", { bubbles: true, cancelable: true, detail: 2 });
+        target.dispatchEvent(event); assert.equal(event.defaultPrevented, false);
+      };
+      const trigger = cell().querySelector<HTMLButtonElement>(".tb-cell-action")!;
+      click(trigger);
+      const panel = document.querySelector(".tb-multiselect-picker");
+      doubleClick(trigger.querySelector("svg") ?? trigger);
+      assert.equal(shownMenus.length, menusBefore + (type === "multiselect" ? 0 : 1));
+      assert.equal(document.querySelector(".tb-multiselect-picker"), panel, "double-click must not toggle the dropdown a second time");
+      if (panel) panel.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      pointerClick(cell());
+      const remove = cell().querySelector<HTMLButtonElement>(".tb-choice-remove, .tb-tag-remove")!;
+      doubleClick(remove.querySelector("svg") ?? remove);
+      assert.equal(ui.saved(), null);
+      click(remove); await settle();
+      assert.deepEqual(ui.saved()?.records[0].values[field.id], type === "multiselect" ? [field.options![1].id] : "");
+      assert.equal(shownMenus.length, menusBefore + (type === "multiselect" ? 0 : 1));
+      assert.equal(document.querySelector(".tb-multiselect-picker"), null, "removing a value must not open options");
+    } finally { ui.cleanup(); }
+  }
+});
 test("[interaction] filtering away the active record clears cell selection", async () => {
   const ui = mount(); click(ui.root.querySelector(".tb-choice")!);
   addFilterDraft(ui.root);
@@ -6778,6 +6860,29 @@ test("[views][interaction] desktop filter field menu can reopen after an in-pane
   } finally { ui.cleanup(); }
 });
 
+test("[views][layout] an upward filter menu clears the trigger when space permits", () => {
+  const ui = mount();
+  const original = Menu.prototype.showAtPosition;
+  const surface = document.createElement("div"); surface.className = "menu";
+  Menu.prototype.showAtPosition = function (position, doc) {
+    const result = original.call(this, position, doc);
+    surface.replaceChildren(this.items[0].titleFragment!.cloneNode(true));
+    document.body.append(surface);
+    surface.getBoundingClientRect = () => ({ top: 300, bottom: 510, height: 210 } as DOMRect);
+    return result;
+  };
+  try {
+    addFilterDraft(ui.root);
+    const trigger = document.querySelector<HTMLButtonElement>(".tb-filter-field")!;
+    trigger.getBoundingClientRect = () => ({ top: 470, bottom: 510, left: 30 } as DOMRect);
+    click(trigger);
+    assert.equal(surface.style.top, "256px");
+  } finally {
+    Menu.prototype.showAtPosition = original;
+    surface.remove(); ui.cleanup();
+  }
+});
+
 test("[views][interaction] desktop filter selectors toggle and switch without host outside-mouse dismissal", async () => {
   const table = fixture(); table.views[0].filters = filtersFor(table.fields[0].id, "Win");
   const ui = mount(table);
@@ -6791,16 +6896,22 @@ test("[views][interaction] desktop filter selectors toggle and switch without ho
     const field = panel.querySelector<HTMLButtonElement>(".tb-filter-field")!;
     const operator = panel.querySelector<HTMLButtonElement>(".tb-filter-operator")!;
     const mode = panel.querySelector<HTMLButtonElement>(".tb-filter-mode")!;
-    const activate = async (trigger: HTMLButtonElement) => {
-      trigger.dispatchEvent(new dom.window.MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+    const activate = async (trigger: HTMLButtonElement, overlapsTrigger = false) => {
+      const pointerId = 1;
+      let captured = false;
+      Object.defineProperty(trigger, "setPointerCapture", { configurable: true, value: (id: number) => { captured = id === pointerId; } });
+      const down = new dom.window.MouseEvent("pointerdown", { bubbles: true, button: 0 });
+      Object.defineProperty(down, "pointerId", { value: pointerId });
+      trigger.dispatchEvent(down);
       trigger.focus(); await Promise.resolve();
       trigger.dispatchEvent(new dom.window.MouseEvent("mousedown", { bubbles: true, button: 0 }));
-      trigger.dispatchEvent(new dom.window.MouseEvent("mouseup", { bubbles: true, button: 0 }));
-      trigger.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, detail: 1 }));
+      // If the popup covers the trigger before mouseup, Chromium targets their common ancestor for click.
+      const clickTarget = overlapsTrigger && !captured ? document.body : trigger;
+      clickTarget.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, detail: 1 }));
     };
     let previousMenu: Menu | undefined;
     for (const trigger of [field, operator, field, mode, operator, mode]) {
-      await activate(trigger);
+      await activate(trigger, !previousMenu);
       const menu = shownMenus.at(-1)!;
       if (previousMenu) assert.ok(previousMenu.hidden, "switching closes the previous menu");
       assert.equal(menu.hidden, false, "the same opening gesture must not close the new menu");

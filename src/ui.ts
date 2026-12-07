@@ -29,9 +29,11 @@ export const fieldIcon: Record<FieldType, string> = {
   checkbox: "check-square", select: "chevron-down-circle", multiselect: "tags", attachment: "paperclip", status: "circle-dot",
 };
 
-export function configMenuItem(item: MenuItem, label: string, glyph?: string): MenuItem {
+export function configMenuItem(item: MenuItem, label: string, glyph?: string, marker?: string): MenuItem {
   const title = createFragment();
-  title.append(node("span", "tb-config-menu-label", label));
+  const titleLabel = node("span", "tb-config-menu-label", label);
+  if (marker) titleLabel.id = marker;
+  title.append(titleLabel);
   // Pass content icons here and keep each menu uniform: sections affect host ordering and separators.
   if (glyph) item.setIcon(glyph);
   return item.setSection(glyph ? "super-table-config-icon" : "super-table-config").setTitle(title);

@@ -4423,9 +4423,11 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
   const preventCellPreviewSelection = (event: MouseEvent) => {
     if (event.button !== 0 || event.detail <= 1 || !(event.target instanceof Element)) return;
     const cell = event.target.closest<HTMLTableCellElement>("td.tb-cell");
-    if (!cell || !root.contains(cell) || !cellEditors.has(cell) || isCellControlTarget(cell, event.target)) return;
+    if (!cell || !root.contains(cell) || isCellControlTarget(cell, event.target)) return;
+    const field = table.fields.find((item) => item.id === cell.dataset.fieldId);
+    if (!cellEditors.has(cell) && field?.type !== "select" && field?.type !== "status" && field?.type !== "multiselect") return;
     // Chromium's multi-click selection can focus a preceding editable cell before
-    // click opens our editor. Cover cell padding too, while retaining input selection.
+    // click opens our editor or choices. Cover cell padding too, while retaining input selection.
     event.preventDefault();
   };
   const onDocumentPointerDown = (event: PointerEvent) => {
@@ -4603,6 +4605,14 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
     const cell = target.closest<HTMLTableCellElement>("td.tb-cell");
     if (!cell || !root.contains(cell)) return;
     const field = table.fields.find((item) => item.id === cell.dataset.fieldId);
+    if (field?.type === "select" || field?.type === "status" || field?.type === "multiselect") {
+      if (event.button !== 0 || isCellControlTarget(cell, target)) return;
+      event.preventDefault(); event.stopPropagation();
+      pointerDownCell = null; pointerDownWillEditCell = false; pointerDownWillOpenAttachments = false; lastPointerEditableCell = null;
+      activateCell(cell);
+      cell.querySelector<HTMLButtonElement>(".tb-cell-action")?.click();
+      return;
+    }
     if (field?.type === "link") {
       event.preventDefault(); event.stopPropagation();
       const pending = pendingLinkOpenTimers.get(cell);
