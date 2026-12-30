@@ -723,8 +723,6 @@ function preserveNoteViewportScroll(
     });
 
     const anchor = currentAnchor();
-    // Filters can remove the anchor row or move it far down when OR reveals more rows.
-    // Keep the note offset instead of following that record through the new result set.
     if (anchor && !options.preserveScrollPosition) {
       const offset = anchor.getBoundingClientRect().top - anchorTop;
       const scroller = verticalScroller(anchor);
@@ -1311,12 +1309,14 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
       const afterGroupLayout = afterView ? groupLayoutSnapshot(next, afterView) : null;
       const groupLayoutChanged = beforeGroupLayout !== afterGroupLayout;
       const filtersChanged = JSON.stringify(beforeView?.filters) !== JSON.stringify(afterView?.filters);
+      const regroupedByCellEdit = groupLayoutChanged && cell !== undefined && cell.fieldId === beforeView?.group?.fieldId;
+      const preserveScrollPosition = filtersChanged || regroupedByCellEdit;
       const historyEditor = context.save ? context.editorView ?? livePreviewEditorView(root) : null;
       const documentBeforeSave = historyEditor?.state.doc.toString();
       const viewportRestoration = preserveNoteViewportScroll(plugin.app, context.sourcePath, root, activeCellElement, !!context.save, {
         editorView: historyEditor ?? undefined,
-        anchorToTableHeader: groupLayoutChanged,
-        preserveScrollPosition: filtersChanged,
+        anchorToTableHeader: groupLayoutChanged && !preserveScrollPosition,
+        preserveScrollPosition,
       });
       const attachmentPanelState = () => {
         const row = cell ? rowElementsById.get(cell.rowId) : undefined;

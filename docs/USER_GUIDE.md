@@ -160,6 +160,8 @@ Choose **Sort ascending** or **Sort descending** in a column menu. Empty values 
 
 Choose **Group**, then select a field and direction. Remove grouping with the minus-in-a-circle button at the end of the condition row. Click group headings to collapse or expand them. Each view supports one grouping field; records within groups follow the current sort order.
 
+Editing a record's grouping field moves it to the matching group and keeps your current scroll position.
+
 Multi-select values group by option combination: `A + B` and `B + A` share a group, and each record appears once.
 
 ## Import and export

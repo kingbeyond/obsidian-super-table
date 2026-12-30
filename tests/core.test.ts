@@ -2105,6 +2105,79 @@ for (const scenario of [
   });
 }
 
+for (const mode of ["live-preview", "reading"] as const) {
+  test(`[views][layout] ${mode} preserves the viewport when a cell edit moves its row to another group`, async () => {
+    const table = fixture(); delete table.views[0].sort;
+    const field = table.fields[1]; const [pc, mac] = field.options!;
+    table.views[0].group = { fieldId: field.id, direction: "desc" };
+    table.records = Array.from({ length: 40 }, (_, index) => ({
+      id: `grouped-${index}`, values: { ...table.records[0].values, [field.id]: index < 24 ? pc.id : mac.id },
+    }));
+    const rowSelector = 'tr[data-row-id="grouped-12"]';
+    const scroller = document.createElement("div");
+    scroller.className = mode === "reading" ? "markdown-preview-view" : "markdown-source-view";
+    scroller.style.overflowY = "auto";
+    Object.defineProperties(scroller, { clientHeight: { value: 600 }, scrollHeight: { value: 3000 } });
+    scroller.scrollTop = 500;
+    document.body.append(scroller);
+    let root = document.createElement("div"); scroller.append(root);
+    const rect = (top: number, height: number) => ({ top, bottom: top + height, left: 0, right: 800, width: 800, height, x: 0, y: top, toJSON() {} }) as DOMRect;
+    scroller.getBoundingClientRect = () => rect(0, 600);
+    const prototype = dom.window.HTMLElement.prototype;
+    const originalRect = prototype.getBoundingClientRect;
+    prototype.getBoundingClientRect = function () {
+      if (root.contains(this)) {
+        if (this.matches(".tb-toolbar")) return rect(0, 40);
+        if (this.matches("thead")) return rect(140 - scroller.scrollTop, 32);
+      }
+      return originalRect.call(this);
+    };
+    let note = serializeTable(table);
+    const sourcePath = `${table.tableId}.md`;
+    const noteView = { file: { path: sourcePath }, getMode: () => mode === "reading" ? "preview" : "source", containerEl: scroller };
+    let controller: ReturnType<typeof renderTable>;
+    const simulateHostScroll = () => { scroller.scrollTop = 850; };
+    const plugin = { app: {
+      workspace: { getActiveViewOfType: () => noteView },
+      vault: { getAbstractFileByPath: () => new TFile(sourcePath), process: async (_file: unknown, update: (text: string) => string) => {
+        note = update(note);
+        controller.destroy();
+        const replacement = document.createElement("div"); root.replaceWith(replacement); root = replacement;
+        controller = renderTable(plugin, scanFencedBlocks(note)[0].body, { root, sourcePath });
+        simulateHostScroll();
+      } },
+    } } as any;
+    const rowGroup = () => {
+      let row = root.querySelector(rowSelector)?.previousElementSibling;
+      while (row && !row.matches(".tb-group-row")) row = row.previousElementSibling;
+      return row?.querySelector(".tb-group-label")?.textContent;
+    };
+    try {
+      controller = renderTable(plugin, serializeTableBody(table), { root, sourcePath,
+        save: mode === "reading" ? undefined : async (_before, next) => {
+          simulateHostScroll();
+          return serializeTableBody(next);
+        },
+      });
+      assert.equal(rowGroup(), pc.label);
+      const tableScroll = () => root.querySelector<HTMLElement>(".tb-table-scroll")!;
+      tableScroll().scrollLeft = 67;
+      const cell = root.querySelector<HTMLElement>(`${rowSelector} td[data-field-id="${field.id}"]`)!;
+      pointerClick(cell);
+      click(byLabel(cell, `Choose ${field.name}`));
+      shownMenus.at(-1)!.items.find((item) => item.title === mac.label)!.action!({});
+      await waitForCondition(() => rowGroup() === mac.label, "record moved to the destination group");
+      assert.equal(root.querySelectorAll(rowSelector).length, 1);
+      for (let frame = 0; frame < 3; frame++) await new Promise<void>((resolve) => dom.window.requestAnimationFrame(() => resolve()));
+      assert.equal(scroller.scrollTop, 500, "regrouping should keep the current note position with the column headings offscreen");
+      assert.equal(tableScroll().scrollLeft, 67);
+    } finally {
+      document.body.dispatchEvent(new dom.window.Event("pointerdown", { bubbles: true }));
+      controller?.destroy(); scroller.remove(); prototype.getBoundingClientRect = originalRect;
+    }
+  });
+}
+
 test("[views][layout] changing filter relationships preserves note scroll instead of following result rows", async () => {
   const table = fixture(); delete table.views[0].group;
   table.views[0].filters = { mode: "and", conditions: [
