@@ -42,7 +42,7 @@ Keep each record on one physical line, with line breaks between records. Keep fi
 | --- | --- |
 | Table | `schemaVersion: 1`, nonempty `tableId`, `fields` array, `records` array, `views` array, `defaultViewId`. Keep at least one view. |
 | Field | Required string `id`, string `name`, and `type`. Optional `options`, `dateFormat`, numeric `width` (pixels, minimum 60), and `align` (`left`, `center`, `right`). |
-| Option | String `id`, `label`, and `color`. Colors: `gray`, `red`, `orange`, `yellow`, `green`, `cyan`, `blue`, `purple`, `pink`. |
+| Option | String `id`, `label`, and `color`. Base colors: `gray`, `red`, `orange`, `yellow`, `green`, `cyan`, `blue`, `purple`, `pink`. Each also accepts the suffix `-medium` or `-dark`, for example `blue-medium` or `blue-dark`. |
 | Record | String `id` and a `values` object keyed by **field ID**, not column name. `records` array order is the manual row order. |
 | View | Required string `id`, string `name`, and `filters` object. Optional `sort`, `group`, and `visibleFieldIds`. |
 
@@ -51,6 +51,10 @@ Use fresh nonempty IDs for new objects, for example a type prefix plus a random 
 The UI's **Table actions → Copy table** creates a new `tableId`, preserves all fields, records, views and unknown properties, and sets the copy's `defaultViewId` to the view currently displayed. Attachments keep their existing Vault paths. Ordinary note-body pastes of complete, valid table blocks replace only conflicting top-level table IDs; existing tables and internal references are unchanged. This protection does not run for direct file edits, code-block-internal or partial pastes, invalid data, or multiple editor selections. When editing files with AI, always ensure IDs are unique yourself; do not rely on UI paste handling or expect existing duplicates to be repaired automatically.
 
 The plugin rejects duplicate field, record, or view IDs within a table, and duplicate option IDs within a field, when reading the table. It disables table editing and preserves the raw data instead of automatically replacing IDs or deleting duplicates. An option ID may be reused in different fields. Names and labels are separate from IDs; this check does not enforce their uniqueness. If duplicates already exist, report them and preserve the source unless repair is requested; do not guess which duplicate an existing reference was intended to identify.
+
+When recoloring an option, change only its `color`. Preserve the option ID and all references to it.
+
+A multi-select cell displays tags in the order of its saved option ID array. To reorder selected tags once, reorder that array without adding or removing IDs. Newly selected tags are appended. An old preview-build `tagOrder` property is ignored.
 
 ### Cell values
 

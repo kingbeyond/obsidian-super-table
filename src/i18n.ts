@@ -25,7 +25,14 @@ const colors: Record<string, MessageKey> = {
   gray: "Gray", red: "Red", orange: "Orange", yellow: "Yellow", green: "Green",
   cyan: "Cyan", blue: "Blue", purple: "Purple", pink: "Pink",
 };
-export function colorLabel(color: string): string { return colors[color] ? t(colors[color]) : color; }
+export function colorLabel(color: string): string {
+  const [family, shade] = color.split("-", 2);
+  if (!colors[family]) return color;
+  const label = t(colors[family]);
+  if (shade === "medium") return t("Medium {color}", { color: label });
+  if (shade === "dark") return t("Dark {color}", { color: label });
+  return label;
+}
 
 // Type conversions must recognize labels saved in either language, even after switching languages.
 export function matchesTranslation(value: string, key: MessageKey): boolean {

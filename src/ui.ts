@@ -167,7 +167,9 @@ export function promptForm(app: App, title: string, fields: FormField[], submitL
   });
 }
 
-export function confirmDialog(app: App, title: string, message: string, actionLabel = t("Continue")): Promise<boolean> {
+export function confirmDialog(
+  app: App, title: string, message: string, actionLabel = t("Continue"), actionStyle: "warning" | "primary" = "warning",
+): Promise<boolean> {
   return new Promise((resolve) => {
     class ConfirmModal extends Modal {
       confirmed = false;
@@ -179,7 +181,7 @@ export function confirmDialog(app: App, title: string, message: string, actionLa
         const cancel = control(t("Cancel"));
         bindVisibleActionLabel(cancel);
         cancel.onclick = () => this.close();
-        const submit = control(actionLabel); submit.classList.add("mod-warning");
+        const submit = control(actionLabel); submit.classList.add(actionStyle === "primary" ? "mod-cta" : "mod-warning");
         bindVisibleActionLabel(submit);
         submit.onclick = () => { this.confirmed = true; this.close(); };
         actions.append(cancel, submit); this.contentEl.append(actions);

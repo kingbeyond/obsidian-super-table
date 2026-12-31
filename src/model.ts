@@ -32,6 +32,7 @@ export interface Field {
   name: string;
   type: FieldType;
   options?: SelectOption[];
+  tagOrder?: "alphabetical"; // Preview build preference, cleared when this column is reordered.
   dateFormat?: DateDisplayFormat;
   width?: number;
   align?: "left" | "center" | "right";
@@ -215,10 +216,18 @@ export function dateValueFromPicker(value: string, inputType: "date" | "datetime
   return parseDateEditorValue(value, "iso-date", previous) ?? previous;
 }
 
-export const OPTION_COLORS = ["gray", "red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink"];
+const AUTOMATIC_OPTION_COLORS = ["yellow", "blue", "orange", "green", "pink", "cyan", "red", "purple", "gray"];
+
+export const OPTION_COLOR_COLUMNS = AUTOMATIC_OPTION_COLORS.length;
+export const OPTION_COLORS = [
+  ...AUTOMATIC_OPTION_COLORS,
+  ...AUTOMATIC_OPTION_COLORS.map((color) => `${color}-medium`),
+  ...AUTOMATIC_OPTION_COLORS.map((color) => `${color}-dark`),
+];
 
 export function nextOptionColor(optionCount: number): string {
-  return OPTION_COLORS[optionCount % OPTION_COLORS.length];
+  // Keep automatic colors compatible with versions that only know the original palette.
+  return AUTOMATIC_OPTION_COLORS[optionCount % AUTOMATIC_OPTION_COLORS.length];
 }
 
 export function makeId(prefix = "id"): string {

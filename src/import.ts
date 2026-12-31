@@ -1,6 +1,6 @@
 import { emptyFilters, FilterCondition, validFilterCondition } from "./filters";
 import { t } from "./i18n";
-import { CellValue, defaultFieldWidth, Field, FieldType, makeId, OPTION_COLORS, SelectOption, TableDocument, TableView } from "./model";
+import { CellValue, defaultFieldWidth, Field, FieldType, makeId, nextOptionColor, OPTION_COLORS, SelectOption, TableDocument, TableView } from "./model";
 
 export interface ConversionResult {
   table: TableDocument;
@@ -29,8 +29,9 @@ function makeOptions(source: unknown, type: FieldType): SelectOption[] {
     const option = item && typeof item === "object" ? item as Record<string, unknown> : {};
     const label = typeof item === "string" ? item : typeof option.label === "string" ? option.label : "";
     if (!label || options.some((option) => option.label === label)) return;
-    const colorValue = typeof option.color === "string" ? option.color.toLowerCase() : OPTION_COLORS[index % OPTION_COLORS.length];
-    options.push({ id: makeId("option"), label, color: OPTION_COLORS.includes(colorValue) ? colorValue : OPTION_COLORS[index % OPTION_COLORS.length] });
+    const fallback = nextOptionColor(index);
+    const color = typeof option.color === "string" ? option.color.toLowerCase() : fallback;
+    options.push({ id: makeId("option"), label, color: OPTION_COLORS.includes(color) ? color : fallback });
   });
   return options;
 }
@@ -72,7 +73,7 @@ export function convertSmartTable(source: string): ConversionResult {
         const label = optionLabel(rawValue);
         let option = field.options?.find((candidate) => candidate.label === label);
         if (label && !option) {
-          option = { id: makeId("option"), label, color: OPTION_COLORS[(field.options || []).length % OPTION_COLORS.length] };
+          option = { id: makeId("option"), label, color: nextOptionColor(field.options?.length ?? 0) };
           field.options!.push(option);
         }
         values[field.id] = option?.id ?? "";
@@ -81,7 +82,7 @@ export function convertSmartTable(source: string): ConversionResult {
         values[field.id] = labels.map((label) => {
           let option = field.options?.find((candidate) => candidate.label === label);
           if (!option) {
-            option = { id: makeId("option"), label, color: OPTION_COLORS[(field.options || []).length % OPTION_COLORS.length] };
+            option = { id: makeId("option"), label, color: nextOptionColor(field.options?.length ?? 0) };
             field.options!.push(option);
           }
           return option.id;

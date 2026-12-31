@@ -1,12 +1,12 @@
 import { activeFilterConditions, emptyFilters, filterReferencesOptions } from "./filters";
 import { attachFilterSession, closeFilterPopover, refreshFilterPopover, toggleFilterPopover, FilterSession } from "./filter-popover";
-import { colorLabel, errorMessage, matchesTranslation, t } from "./i18n";
+import { colorLabel, errorMessage, getLocale, matchesTranslation, t } from "./i18n";
 import { App, Component, MarkdownRenderer, MarkdownSectionInformation, MarkdownView, Menu, Modal, Notice, Platform, Plugin, requestUrl, TFile } from "obsidian";
 import { EditorView } from "@codemirror/view";
 import {
   CellValue, clampWidth, cloneValue, createDefaultTable, DataGroup, DATE_DISPLAY_FORMATS, DateDisplayFormat, dateValueFromPicker, defaultCell, defaultFieldWidth, fieldTypeLabel,
   FIELD_TYPES, Field, FieldType, filterAndSortRows, formatDateValue, groupRows, makeId, newField, parseDateEditorValue,
-  nextOptionColor, OPTION_COLORS, RecordRow, SelectOption, TableDocument, TableView, viewUsesFieldForProjection,
+  nextOptionColor, OPTION_COLOR_COLUMNS, OPTION_COLORS, RecordRow, SelectOption, TableDocument, TableView, viewUsesFieldForProjection,
 } from "./model";
 import { applyReadingViewTableHistory, clearRecentReadingViewTableWrite, hasRecentReadingViewTableWrite, hasReadingViewTableHistory, markRecentReadingViewTableWrite, persistTable, readTable, serializeTable, showSaveError } from "./storage";
 import { convertMarkdownTable, convertSmartTable } from "./import";
@@ -915,7 +915,7 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
   collapsedByTable.set(tableKey, collapsed);
   let destroyed = false;
   let saveQueue: Promise<unknown> = Promise.resolve();
-  let multiSelectPicker: {
+  let choicePicker: {
     panel: HTMLDivElement;
     anchor: HTMLButtonElement;
     rowId: string;
@@ -1060,10 +1060,10 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
     return cell?.querySelector<HTMLButtonElement>("button[data-choice-trigger='true']") ?? null;
   }
 
-  function closeMultiSelectPicker(restoreFocus = false): void {
-    const picker = multiSelectPicker;
+  function closeChoicePicker(restoreFocus = false): void {
+    const picker = choicePicker;
     if (!picker) return;
-    multiSelectPicker = null;
+    choicePicker = null;
     const doc = root.ownerDocument;
     const win = doc.defaultView;
     doc.removeEventListener("pointerdown", picker.onPointerDown, true);
@@ -1086,12 +1086,12 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
     }
   }
 
-  function syncMultiSelectPickerAnchor(): boolean {
-    const picker = multiSelectPicker;
+  function syncChoicePickerAnchor(): boolean {
+    const picker = choicePicker;
     if (!picker) return false;
     const anchor = choiceButtonForCell(picker.rowId, picker.fieldId);
     if (!anchor) {
-      closeMultiSelectPicker();
+      closeChoicePicker();
       return false;
     }
     if (picker.anchor !== anchor) {
@@ -1100,7 +1100,6 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
       picker.anchor = anchor;
     }
     anchor.id = picker.triggerId;
-    anchor.setAttribute("aria-haspopup", "menu");
     anchor.setAttribute("aria-expanded", "true");
     anchor.setAttribute("aria-controls", picker.panel.id);
     picker.position();
@@ -1257,12 +1256,12 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
   function restoreActiveCell(): void {
     activeCellElement = activeCell ? [...root.querySelectorAll<HTMLTableCellElement>("td.tb-cell")]
       .find((cell) => cell.dataset.fieldId === activeCell!.fieldId && cell.parentElement?.dataset.rowId === activeCell!.rowId) ?? null : null;
-    const pickerOwnsCell = !!activeCell && multiSelectPicker?.rowId === activeCell.rowId && multiSelectPicker.fieldId === activeCell.fieldId;
-    const pickerHasFocus = pickerOwnsCell && !!multiSelectPicker?.panel.contains(root.ownerDocument.activeElement);
-    if (pickerOwnsCell && !activeCellElement) closeMultiSelectPicker();
+    const pickerOwnsCell = !!activeCell && choicePicker?.rowId === activeCell.rowId && choicePicker.fieldId === activeCell.fieldId;
+    const pickerHasFocus = pickerOwnsCell && !!choicePicker?.panel.contains(root.ownerDocument.activeElement);
+    if (pickerOwnsCell && !activeCellElement) closeChoicePicker();
     if (activeCellElement && (activeCellElement.contains(root.ownerDocument.activeElement) || pickerHasFocus)) {
       activeCellElement.classList.add("is-cell-active"); ensureCellActions(activeCellElement);
-      if (pickerHasFocus) syncMultiSelectPickerAnchor();
+      if (pickerHasFocus) syncChoicePickerAnchor();
     } else clearActiveCell();
   }
 
@@ -1366,11 +1365,11 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
               if (nextFocus && selection && selection[0] !== null && selection[1] !== null) {
                 try { (nextFocus as HTMLInputElement | HTMLTextAreaElement).setSelectionRange(selection[0], selection[1]); } catch { /* Native date/number inputs have no text selection. */ }
               }
-              const pickerHasFocus = multiSelectPicker?.rowId === cell!.rowId && multiSelectPicker.fieldId === cell!.fieldId &&
-                multiSelectPicker.panel.contains(root.ownerDocument.activeElement);
+              const pickerHasFocus = choicePicker?.rowId === cell!.rowId && choicePicker.fieldId === cell!.fieldId &&
+                choicePicker.panel.contains(root.ownerDocument.activeElement);
               if (updatedCell.contains(root.ownerDocument.activeElement) || pickerHasFocus) {
                 updatedCell.classList.add("is-cell-active"); ensureCellActions(updatedCell);
-                if (pickerHasFocus) syncMultiSelectPickerAnchor();
+                if (pickerHasFocus) syncChoicePickerAnchor();
               } else clearActiveCell();
             }
           }
@@ -2355,6 +2354,13 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
     if (!Platform.isMobile) menu.setUseNativeMenu(false);
     const sort = (direction: "asc" | "desc") => commit((next) => { next.views.find((item) => item.id === view.id)!.sort = { fieldId: field.id, direction }; });
     menuAction(menu, t("Edit column"), "pencil", () => editColumn(field));
+    if (field.type === "multiselect") {
+      submenu(menu, t("Tag order"), "list-ordered", (child) => {
+        if (!Platform.isMobile) child.setUseNativeMenu(false);
+        menuAction(child, t("Alphabetically…"), "arrow-down-az", () => reorderTags(field, "alphabetical"));
+        menuAction(child, t("By option list…"), "list", () => reorderTags(field, "options"));
+      }, trackTableMenu);
+    }
     menu.addSeparator();
     menuAction(menu, t("Sort ascending"), "arrow-up", () => sort("asc"));
     menuAction(menu, t("Sort descending"), "arrow-down", () => sort("desc"));
@@ -2431,6 +2437,37 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
           : ["select", "status"].includes(original.type) ? ids.get(String(value)) ?? "" : cloneValue(value);
       });
     });
+  }
+
+  async function reorderTags(field: Field, order: "alphabetical" | "options"): Promise<void> {
+    const title = t(order === "alphabetical" ? "Sort tags alphabetically?" : "Sort tags by option order?");
+    const message = t("Reorder the selected tags in all cells of “{name}”. Tags selected later will be added at the end.", { name: field.name });
+    if (!await confirmDialog(plugin.app, title, message, t("Confirm"), "primary")) return;
+
+    let changed = false;
+    await commit((next) => {
+      const target = next.fields.find((item) => item.id === field.id);
+      if (target?.type !== "multiselect") return;
+      const options = target.options ?? [];
+      const index = new Map(options.map((option, position) => [option.id, position]));
+      const labels = new Map(options.map((option) => [option.id, option.label]));
+      const collator = new Intl.Collator(getLocale(), { sensitivity: "base", numeric: true });
+      const compare = order === "alphabetical"
+        ? (a: string, b: string) => collator.compare(labels.get(a) ?? a, labels.get(b) ?? b)
+        : (a: string, b: string) => (index.get(a) ?? options.length) - (index.get(b) ?? options.length);
+      for (const row of next.records) {
+        const selected = row.values[target.id];
+        if (!Array.isArray(selected) || selected.length < 2) continue;
+        const sorted = [...selected].sort(compare);
+        if (sorted.every((id, position) => id === selected[position])) continue;
+        row.values[target.id] = sorted;
+        changed = true;
+      }
+      if (target.tagOrder === "alphabetical") {
+        delete target.tagOrder;
+        changed = true;
+      }
+    }, undefined, () => !changed);
   }
 
   async function editColumn(field: Field): Promise<void> {
@@ -2703,8 +2740,9 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
           const topEdge = (viewport?.offsetTop ?? 0) + 16;
           const rightEdge = leftEdge + (viewport?.width ?? window.innerWidth) - 32;
           const bottomEdge = topEdge + (viewport?.height ?? window.innerHeight) - 32;
-          const width = this.optionColorPicker.getBoundingClientRect().width || 108;
-          const height = this.optionColorPicker.getBoundingClientRect().height || 108;
+          this.optionColorPicker.style.maxWidth = `${Math.max(0, rightEdge - leftEdge)}px`;
+          this.optionColorPicker.style.maxHeight = `${Math.max(0, bottomEdge - topEdge)}px`;
+          const { width, height } = this.optionColorPicker.getBoundingClientRect();
           let left = rect.left;
           let top = rect.bottom + 4;
           if (left + width > rightEdge) left = rect.right - width;
@@ -2725,6 +2763,7 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
             if (sameTrigger) return;
           }
           const picker = el("div", "tb-ui-surface tb-option-color-picker");
+          picker.style.setProperty("--tb-option-color-columns", String(OPTION_COLOR_COLUMNS));
           picker.setAttribute("role", "listbox");
           picker.setAttribute("aria-labelledby", triggerLabel.id);
           OPTION_COLORS.forEach((color) => {
@@ -2748,19 +2787,34 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
             };
             picker.append(choice);
           });
+          const focusChoice = (choice: HTMLButtonElement | null | undefined) => {
+            if (!choice) return;
+            choice.focus({ preventScroll: true });
+            const item = choice.getBoundingClientRect();
+            const bounds = picker.getBoundingClientRect();
+            const left = bounds.left + picker.clientLeft;
+            const top = bounds.top + picker.clientTop;
+            const right = left + picker.clientWidth;
+            const bottom = top + picker.clientHeight;
+            if (item.left < left) picker.scrollLeft += item.left - left;
+            else if (item.right > right) picker.scrollLeft += item.right - right;
+            if (item.top < top) picker.scrollTop += item.top - top;
+            else if (item.bottom > bottom) picker.scrollTop += item.bottom - bottom;
+          };
           picker.onkeydown = (event) => {
             const options = [...picker.querySelectorAll<HTMLButtonElement>(".tb-option-color-choice")];
             const current = options.indexOf(document.activeElement as HTMLButtonElement);
+            const columns = OPTION_COLOR_COLUMNS;
             let next = current;
-            if (event.key === "ArrowRight") next = (current + 1 + options.length) % options.length;
-            else if (event.key === "ArrowLeft") next = (current - 1 + options.length) % options.length;
-            else if (event.key === "ArrowDown") next = (current + 3) % options.length;
-            else if (event.key === "ArrowUp") next = (current - 3 + options.length) % options.length;
+            if (event.key === "ArrowRight") next = (current + 1) % columns === 0 ? current : current + 1;
+            else if (event.key === "ArrowLeft") next = current % columns === 0 ? current : current - 1;
+            else if (event.key === "ArrowDown") next = current + columns < options.length ? current + columns : current;
+            else if (event.key === "ArrowUp") next = current >= columns ? current - columns : current;
             else if (event.key === "Home") next = 0;
             else if (event.key === "End") next = options.length - 1;
             else if (event.key === "Escape") { event.preventDefault(); this.closeOptionColorPicker(); trigger.focus({ preventScroll: true }); return; }
             else return;
-            event.preventDefault(); options[next]?.focus({ preventScroll: true });
+            event.preventDefault(); focusChoice(options[next]);
           };
           this.optionColorPicker = picker;
           this.optionColorButton = trigger;
@@ -2769,9 +2823,11 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
           document.addEventListener("pointerdown", this.onOptionColorPickerPointerDown, true);
           window.addEventListener("resize", this.positionOptionColorPicker);
           window.addEventListener("scroll", this.positionOptionColorPicker, true);
+          window.visualViewport?.addEventListener("resize", this.positionOptionColorPicker);
+          window.visualViewport?.addEventListener("scroll", this.positionOptionColorPicker);
           this.contentEl.addEventListener("scroll", this.positionOptionColorPicker, true);
           this.positionOptionColorPicker();
-          picker.querySelector<HTMLElement>("[aria-selected='true']")?.focus({ preventScroll: true });
+          focusChoice(picker.querySelector<HTMLButtonElement>("[aria-selected='true']") ?? picker.querySelector("button"));
         }
         closeOptionColorPicker(): void {
           this.optionColorPicker?.remove();
@@ -2781,6 +2837,8 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
           document.removeEventListener("pointerdown", this.onOptionColorPickerPointerDown, true);
           window.removeEventListener("resize", this.positionOptionColorPicker);
           window.removeEventListener("scroll", this.positionOptionColorPicker, true);
+          window.visualViewport?.removeEventListener("resize", this.positionOptionColorPicker);
+          window.visualViewport?.removeEventListener("scroll", this.positionOptionColorPicker);
           this.contentEl.removeEventListener("scroll", this.positionOptionColorPicker, true);
         }
         drawOptions(): void {
@@ -3170,96 +3228,138 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
     }
   }
 
-  async function addChoiceOption(rowId: string, fieldId: string, multiple: boolean): Promise<void> {
-    const result = await prompt(t("New option"), [{ label: t("Option name"), value: "" }], t("Add"), { modalClassName: "tb-option-name-modal", hideSingleFieldLabel: true });
-    const label = result?.[0].trim();
-    if (!label) return;
-    await commit((next) => {
-      const target = next.fields.find((item) => item.id === fieldId);
-      const record = next.records.find((item) => item.id === rowId);
-      if (!target || !record) return;
-      const converted = valueFromLabel(target, label);
-      const optionId = Array.isArray(converted) ? converted[0] : converted as string;
-      const old = record.values[fieldId];
-      record.values[fieldId] = multiple ? [...new Set([...(Array.isArray(old) ? old : []), optionId])] : optionId;
-    });
-  }
-
-  function openMultiSelectPicker(row: RecordRow, field: Field, anchor: HTMLButtonElement): void {
-    if (multiSelectPicker?.rowId === row.id && multiSelectPicker.fieldId === field.id) {
-      closeMultiSelectPicker(true);
+  function openChoicePicker(row: RecordRow, field: Field, anchor: HTMLButtonElement): void {
+    if (choicePicker?.rowId === row.id && choicePicker.fieldId === field.id) {
+      closeChoicePicker(true);
       return;
     }
-    closeMultiSelectPicker();
+    closeChoicePicker();
 
+    const multiple = field.type === "multiselect";
     const doc = anchor.ownerDocument;
     const win = doc.defaultView;
-    const panel = el("div", "tb-multiselect-picker tb-ui-surface");
-    panel.id = makeId("tb-multiselect-picker");
-    panel.setAttribute("role", "menu");
-    const options = el("div", "tb-multiselect-options");
-    options.setAttribute("role", "group");
-    const optionButtons = new Map<string, HTMLButtonElement>();
-    (field.options ?? []).forEach((option) => {
-      const button = el("button", "tb-multiselect-option");
-      button.type = "button";
-      button.setAttribute("role", "menuitemcheckbox");
-      button.dataset.optionId = option.id;
-      const check = icon("check", "tb-multiselect-option-check");
-      check.setAttribute("aria-hidden", "true");
-      button.append(check, el("span", "tb-multiselect-option-label", option.label));
-      button.onclick = () => {
-        void commit((next) => {
-          const record = next.records.find((item) => item.id === row.id);
-          if (!record) return;
-          const values = Array.isArray(record.values[field.id]) ? record.values[field.id] as string[] : [];
-          record.values[field.id] = values.includes(option.id)
-            ? values.filter((id) => id !== option.id)
-            : [...values, option.id];
-        }, { rowId: row.id, fieldId: field.id }).then((saved) => {
-          if (!saved || multiSelectPicker?.panel !== panel) return;
-          updateOptions();
-          syncMultiSelectPickerAnchor();
-        });
-      };
-      optionButtons.set(option.id, button);
-      options.append(button);
-    });
-    panel.append(options);
+    const panel = el("div", "tb-choice-picker tb-ui-surface");
+    panel.id = makeId("tb-choice-picker");
+    panel.setAttribute("role", "dialog");
+    const searchName = t("Search or create an option…");
+    const searchLabel = hiddenAccessibleLabel(searchName);
+    const search = el("input", "tb-choice-picker-search");
+    search.type = "search";
+    search.placeholder = searchName;
+    search.setAttribute("aria-labelledby", searchLabel.id);
+    const searchIcon = icon("search", "tb-choice-picker-search-icon");
+    searchIcon.setAttribute("aria-hidden", "true");
+    const searchBox = el("div", "tb-choice-picker-search-box");
+    searchBox.append(searchIcon, search, searchLabel);
 
-    const actions = el("div", "tb-multiselect-actions");
-    actions.setAttribute("role", "group");
-    const add = control(t("New option…"), "plus", "tb-multiselect-action");
-    add.setAttribute("role", "menuitem");
-    add.onclick = () => {
-      closeMultiSelectPicker();
-      void addChoiceOption(row.id, field.id, true);
-    };
-    const edit = control(t("Edit options…"), "palette", "tb-multiselect-action");
-    edit.setAttribute("role", "menuitem");
-    edit.onclick = () => {
-      closeMultiSelectPicker();
-      void editColumn(field).catch(report);
-    };
-    [add, edit].forEach((button) => {
+    const options = el("div", "tb-choice-picker-options");
+    const actions = el("div", "tb-choice-picker-actions");
+    panel.append(searchBox, options, actions);
+    let savingSingle = false;
+    const optionKey = (label: string) => label.trim().toLocaleLowerCase();
+    const currentOptions = () => table.fields.find((item) => item.id === field.id)?.options ?? [];
+
+    const action = (label: string, glyph: string, run: () => void) => {
+      const button = control(label, glyph, "tb-choice-picker-action");
       button.removeAttribute("aria-label");
       button.querySelector(".tb-control-icon")?.setAttribute("aria-hidden", "true");
-    });
-    actions.append(add, edit);
-    panel.append(actions);
+      button.onclick = run;
+      return button;
+    };
 
-    const updateOptions = () => {
-      const record = table.records.find((item) => item.id === row.id);
-      const selected = new Set(Array.isArray(record?.values[field.id]) ? record.values[field.id] as string[] : []);
-      optionButtons.forEach((button, optionId) => {
-        const isSelected = selected.has(optionId);
-        button.setAttribute("aria-checked", String(isSelected));
-        button.classList.toggle("is-selected", isSelected);
+    const updateSelection = () => {
+      const value = table.records.find((item) => item.id === row.id)?.values[field.id];
+      const selected = new Set(Array.isArray(value) ? value : [value]);
+      options.querySelectorAll<HTMLButtonElement>("[data-option-id]").forEach((button) => {
+        const checked = selected.has(button.dataset.optionId);
+        button.setAttribute("aria-pressed", String(checked));
+        button.classList.toggle("is-selected", checked);
       });
     };
-    const triggerId = makeId("tb-multiselect-trigger");
+
+    const saveChoice = async (choice: { id: string } | { label: string }) => {
+      if (savingSingle) return;
+      savingSingle = !multiple;
+      const saved = await commit((next) => {
+        const target = next.fields.find((item) => item.id === field.id && item.type === field.type);
+        const record = next.records.find((item) => item.id === row.id);
+        if (!target || !record) return;
+        let id: string;
+        if ("label" in choice) {
+          // Resolve the name again against the queued draft in case an earlier save added it.
+          const existing = target.options?.find((option) => optionKey(option.label) === optionKey(choice.label));
+          const value = existing?.id ?? valueFromLabel(target, choice.label);
+          id = Array.isArray(value) ? value[0] : String(value);
+        } else {
+          id = choice.id;
+          if (id && !target.options?.some((option) => option.id === id)) return;
+        }
+        if (!multiple) {
+          record.values[field.id] = id;
+          return;
+        }
+        const value = record.values[field.id];
+        const selected = Array.isArray(value) ? value : [];
+        record.values[field.id] = "id" in choice && selected.includes(id)
+          ? selected.filter((value) => value !== id)
+          : [...new Set([...selected, id])];
+      }, { rowId: row.id, fieldId: field.id });
+      savingSingle = false;
+      if (!saved || choicePicker?.panel !== panel) return;
+      if (!multiple) {
+        closeChoicePicker(true);
+        return;
+      }
+      if ("label" in choice) {
+        const focusWasInResults = options.contains(doc.activeElement);
+        if (search.value.trim() === choice.label) search.value = "";
+        drawOptions();
+        if (focusWasInResults) {
+          const created = currentOptions().find((option) => optionKey(option.label) === optionKey(choice.label));
+          const button = [...options.querySelectorAll<HTMLButtonElement>("[data-option-id]")]
+            .find((item) => item.dataset.optionId === created?.id);
+          (Platform.isMobile ? button ?? edit : search).focus({ preventScroll: true });
+          if (Platform.isMobile && button) revealChoice(button);
+        }
+      } else updateSelection();
+      syncChoicePickerAnchor();
+    };
+
+    const drawOptions = () => {
+      const label = search.value.trim();
+      const query = optionKey(label);
+      const available = currentOptions();
+      const buttons = available.filter((option) => optionKey(option.label).includes(query)).map((option) => {
+        const button = el("button", "tb-choice-picker-option");
+        button.type = "button";
+        button.dataset.optionId = option.id;
+        const check = icon("check", "tb-choice-picker-option-check");
+        check.setAttribute("aria-hidden", "true");
+        button.append(check, el("span", `tb-choice-picker-option-label tb-color-${option.color}`, option.label));
+        button.onclick = () => { void saveChoice({ id: option.id }); };
+        return button;
+      });
+      if (query && !available.some((option) => optionKey(option.label) === query)) {
+        const add = action(t("Create “{name}”", { name: label }), "plus", () => { void saveChoice({ label }); });
+        buttons.push(add);
+      }
+      options.replaceChildren(...buttons);
+      options.scrollTop = 0;
+      updateSelection();
+    };
+
+    if (!multiple) actions.append(action(t("Clear"), "x", () => { void saveChoice({ id: "" }); }));
+    const edit = action(t("Edit options…"), "palette", () => {
+      closeChoicePicker();
+      const current = table.fields.find((item) => item.id === field.id);
+      if (current) void editColumn(current).catch(report);
+    });
+    actions.append(edit);
+    search.oninput = () => { drawOptions(); position(); };
+
+    const triggerId = makeId("tb-choice-picker-trigger");
     const position = () => {
-      const picker = multiSelectPicker;
+      const picker = choicePicker;
       if (!picker || picker.panel !== panel || !panel.isConnected || !picker.anchor.isConnected) return;
       const rect = picker.anchor.getBoundingClientRect();
       const viewport = win?.visualViewport;
@@ -3282,54 +3382,73 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
       panel.style.top = `${Math.max(topEdge, Math.min(top, bottomEdge - size.height))}px`;
     };
     const onPointerDown = (event: PointerEvent) => {
-      const picker = multiSelectPicker;
+      const picker = choicePicker;
       const target = event.target;
       if (!picker || picker.panel !== panel || !(target instanceof Node)) return;
       if (panel.contains(target) || picker.anchor.contains(target)) return;
-      closeMultiSelectPicker();
+      closeChoicePicker();
     };
     const onFocusIn = (event: FocusEvent) => {
-      const picker = multiSelectPicker;
+      const picker = choicePicker;
       const target = event.target;
       if (!picker || picker.panel !== panel || !(target instanceof Node)) return;
       if (panel.contains(target) || picker.anchor.contains(target)) return;
-      closeMultiSelectPicker();
+      closeChoicePicker();
     };
+    const revealChoice = (button: HTMLButtonElement) => {
+      const scroller = panel.classList.contains("is-compact-height") ? panel : options.contains(button) ? options : null;
+      if (!scroller) return;
+      const itemRect = button.getBoundingClientRect();
+      const rect = scroller.getBoundingClientRect();
+      if (itemRect.top < rect.top) scroller.scrollTop += itemRect.top - rect.top;
+      else if (itemRect.bottom > rect.bottom) scroller.scrollTop += itemRect.bottom - rect.bottom;
+    };
+
     const onKeyDown = (event: KeyboardEvent) => {
-      const picker = multiSelectPicker;
-      if (!picker || picker.panel !== panel) return;
-      const items = [...panel.querySelectorAll<HTMLButtonElement>("[role='menuitemcheckbox'], [role='menuitem']")];
-      const currentIndex = items.indexOf(doc.activeElement as HTMLButtonElement);
+      if (choicePicker?.panel !== panel || event.isComposing) return;
+      const focused = doc.activeElement;
+      if (!panel.contains(focused) && focused !== choicePicker.anchor) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopImmediatePropagation();
-        closeMultiSelectPicker(true);
-      } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) && items.length) {
-        event.preventDefault();
-        const nextIndex = event.key === "Home" ? 0
-          : event.key === "End" ? items.length - 1
-            : currentIndex < 0 ? (event.key === "ArrowDown" ? 0 : items.length - 1)
-              : (currentIndex + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length;
-        items[nextIndex].focus({ preventScroll: true });
-        if (options.contains(items[nextIndex]) && !panel.classList.contains("is-compact-height")) {
-          const itemRect = items[nextIndex].getBoundingClientRect();
-          const listRect = options.getBoundingClientRect();
-          if (itemRect.top < listRect.top) options.scrollTop += itemRect.top - listRect.top;
-          else if (itemRect.bottom > listRect.bottom) options.scrollTop += itemRect.bottom - listRect.bottom;
-        } else if (panel.classList.contains("is-compact-height")) {
-          const itemRect = items[nextIndex].getBoundingClientRect();
-          const panelRect = panel.getBoundingClientRect();
-          if (itemRect.top < panelRect.top) panel.scrollTop += itemRect.top - panelRect.top;
-          else if (itemRect.bottom > panelRect.bottom) panel.scrollTop += itemRect.bottom - panelRect.bottom;
-        }
+        closeChoicePicker(true);
+        return;
       }
+      const inSearch = focused === search;
+      if (inSearch && event.key === "Enter") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        const matches = [...options.querySelectorAll<HTMLButtonElement>("[data-option-id]")];
+        const exact = matches.find((button) => optionKey(button.textContent ?? "") === optionKey(search.value));
+        const choice = exact ?? matches[0];
+        if (choice) choice.click();
+        else {
+          const add = options.querySelector<HTMLButtonElement>("button");
+          add?.focus({ preventScroll: true });
+          if (add) revealChoice(add);
+        }
+        return;
+      }
+      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)
+        || inSearch && (event.key === "Home" || event.key === "End")) return;
+
+      const items = [...panel.querySelectorAll<HTMLButtonElement>("button")];
+      const currentIndex = items.indexOf(focused as HTMLButtonElement);
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const nextIndex = event.key === "Home" ? 0
+        : event.key === "End" ? items.length - 1
+          : currentIndex < 0 ? (event.key === "ArrowDown" ? 0 : items.length - 1)
+            : (currentIndex + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length;
+      const button = items[nextIndex];
+      button.focus({ preventScroll: true });
+      revealChoice(button);
     };
 
     panel.setAttribute("aria-labelledby", triggerId);
     doc.body.append(panel);
-    multiSelectPicker = { panel, anchor, rowId: row.id, fieldId: field.id, triggerId, onPointerDown, onFocusIn, onKeyDown, position };
+    choicePicker = { panel, anchor, rowId: row.id, fieldId: field.id, triggerId, onPointerDown, onFocusIn, onKeyDown, position };
     anchor.id = triggerId;
-    anchor.setAttribute("aria-haspopup", "menu");
     anchor.setAttribute("aria-expanded", "true");
     anchor.setAttribute("aria-controls", panel.id);
     doc.addEventListener("pointerdown", onPointerDown, true);
@@ -3339,30 +3458,9 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
     win?.addEventListener("scroll", position, true);
     win?.visualViewport?.addEventListener("resize", position);
     win?.visualViewport?.addEventListener("scroll", position);
-    updateOptions();
+    drawOptions();
     position();
-    (options.querySelector<HTMLButtonElement>(".tb-multiselect-option") ?? add).focus({ preventScroll: true });
-  }
-
-  function openChoices(row: RecordRow, field: Field, anchor: HTMLButtonElement, event: MouseEvent, multiple = false): void {
-    if (multiple) {
-      openMultiSelectPicker(row, field, anchor);
-      return;
-    }
-    const menu = new Menu().setUseNativeMenu(false); const current = table.records.find((item) => item.id === row.id)!.values[field.id];
-    const save = (value: CellValue) => commit((next) => { next.records.find((item) => item.id === row.id)!.values[field.id] = value; }, { rowId: row.id, fieldId: field.id });
-    (field.options ?? []).forEach((option) => {
-      const selected = current === option.id;
-      const title = anchor.ownerDocument.adoptNode(createFragment());
-      const label = title.createSpan();
-      label.textContent = option.label;
-      title.append(label);
-      menu.addItem((item) => item.setSection("super-table-choices").setTitle(title).setIcon(selected ? "check" : null).onClick(() => save(option.id)));
-    });
-    menu.addSeparator();
-    menuAction(menu, t("Clear"), "x", () => save(""));
-    menuAction(menu, t("New option…"), "plus", () => addChoiceOption(row.id, field.id, false));
-    menuAction(menu, t("Edit options…"), "palette", () => editColumn(field)); showTableMenu(menu, anchor, event);
+    (Platform.isMobile ? options.querySelector<HTMLButtonElement>("button") ?? edit : search).focus({ preventScroll: true });
   }
 
   function renderMarkdownPreview(row: RecordRow, field: Field, sourceText: string, cell: HTMLTableCellElement, content: HTMLElement): void {
@@ -3503,27 +3601,36 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
           const clear = control("", "x", "tb-icon-button tb-choice-remove"); clear.setAttribute("aria-label", t("Clear {name}", { name: field.name }));
           clear.onclick = () => void save(""); pill.append(clear); nodes.push(clear);
         }
-        const button = choiceButton(row, field, false); cell.append(button); nodes.push(button);
+        const button = choiceButton(row, field); cell.append(button); nodes.push(button);
         return nodes;
       });
       return cell;
     }
     if (field.type === "multiselect") {
       const tags = el("div", "tb-tags"); tags.style.justifyContent = field.align === "center" ? "center" : field.align === "right" ? "flex-end" : "flex-start";
-      (Array.isArray(value) ? value : []).forEach((id) => {
-        const option = optionFor(field, id); const tag = el("span", `tb-pill tb-tag tb-color-${option?.color || "gray"}`); tag.append(el("span", "", option?.label ?? id));
+      const renderedTags = (Array.isArray(value) ? value : []).map((id) => {
+        const option = optionFor(field, id);
+        const label = option?.label ?? id;
+        const tag = el("span", `tb-pill tb-tag tb-color-${option?.color ?? "gray"}`);
+        tag.append(el("span", "", label));
         tags.append(tag);
+        return { id, label, tag };
       });
       cell.append(tags);
-      const values = Array.isArray(value) ? [...value] : [];
       registerCellActions(cell, () => {
         const nodes: HTMLElement[] = [];
-        [...tags.children].forEach((tag, index) => {
-          const id = values[index]; const option = optionFor(field, id);
-          const remove = control("", "x", "tb-icon-button tb-tag-remove"); remove.setAttribute("aria-label", t("Remove {name}", { name: option?.label ?? id }));
-          remove.onclick = () => void save(values.filter((item) => item !== id)); tag.append(remove); nodes.push(remove);
-        });
-        const button = choiceButton(row, field, true); cell.append(button); nodes.push(button);
+        for (const { id, label, tag } of renderedTags) {
+          const remove = control("", "x", "tb-icon-button tb-tag-remove");
+          remove.setAttribute("aria-label", t("Remove {name}", { name: label }));
+          remove.onclick = () => void commit((next) => {
+            const record = next.records.find((item) => item.id === row.id);
+            if (!record) return;
+            const selected = record.values[field.id];
+            if (Array.isArray(selected)) record.values[field.id] = selected.filter((item) => item !== id);
+          }, { rowId: row.id, fieldId: field.id });
+          tag.append(remove); nodes.push(remove);
+        }
+        const button = choiceButton(row, field); cell.append(button); nodes.push(button);
         return nodes;
       });
       return cell;
@@ -3815,15 +3922,14 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
     return cell;
   }
 
-  function choiceButton(row: RecordRow, field: Field, multiple: boolean): HTMLButtonElement {
+  function choiceButton(row: RecordRow, field: Field): HTMLButtonElement {
     const button = control("", "chevron-down", "tb-icon-button tb-cell-action");
     button.setAttribute("aria-label", t("Choose {name}", { name: field.name }));
-    if (multiple) {
-      button.dataset.choiceTrigger = "true";
-      button.setAttribute("aria-haspopup", "menu");
-      button.setAttribute("aria-expanded", "false");
-    }
-    button.onclick = (event) => openChoices(row, field, button, event, multiple); return button;
+    button.dataset.choiceTrigger = "true";
+    button.setAttribute("aria-haspopup", "dialog");
+    button.setAttribute("aria-expanded", "false");
+    button.onclick = () => openChoicePicker(row, field, button);
+    return button;
   }
 
   function renderLink(row: RecordRow, field: Field, value: string, cell: HTMLTableCellElement): HTMLElement {
@@ -4011,8 +4117,8 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
   };
   const activeCellClipboard = () => cellClipboard;
   const hasOpenTablePopup = () => openTableMenus.size > 0 ||
-    !!root.ownerDocument.querySelector(".tb-multiselect-picker, .tb-link-editor-popover, .tb-attachment-popover, .tb-dialog, .tb-image-preview-modal");
-  const hasOpenCellPopover = () => !!root.ownerDocument.querySelector(".tb-multiselect-picker, .tb-link-editor-popover, .tb-attachment-popover, .tb-image-preview-modal");
+    !!root.ownerDocument.querySelector(".tb-choice-picker, .tb-link-editor-popover, .tb-attachment-popover, .tb-dialog, .tb-image-preview-modal");
+  const hasOpenCellPopover = () => !!root.ownerDocument.querySelector(".tb-choice-picker, .tb-link-editor-popover, .tb-attachment-popover, .tb-image-preview-modal");
   const isEditorSurfaceEvent = (target: EventTarget | null): boolean => {
     if (!(target instanceof Node)) return false;
     const doc = root.ownerDocument;
@@ -4240,7 +4346,7 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
     const editableTarget = target?.closest("input, textarea, select, [contenteditable='true']");
     const editableTableControl = !!editableTarget && (root.contains(editableTarget) || hasOpenTablePopup());
     const nativeInput = editableTarget?.matches("input, textarea") &&
-      (root.contains(editableTarget) || editableTarget.closest(".tb-dialog, .tb-link-editor-popover, .tb-multiselect-picker, .tb-attachment-popover"));
+      (root.contains(editableTarget) || editableTarget.closest(".tb-dialog, .tb-link-editor-popover, .tb-choice-picker, .tb-attachment-popover"));
     if (isHistoryShortcut && isRedo && nativeInput && root.ownerDocument.activeElement === editableTarget) {
       // The host's redo hotkey can suppress Chromium's native input redo even
       // though undo works. Keep the redo command in the focused text control.
@@ -4441,7 +4547,7 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
       const view = plugin.app.workspace?.getActiveViewOfType?.(MarkdownView);
       if (view?.file?.path === context.sourcePath && view.getMode() === "preview") markRecentReadingViewTableWrite(context.sourcePath);
     }
-    const isCellPopover = target instanceof Element && !!target.closest(".tb-multiselect-picker, .tb-link-editor-popover, .tb-attachment-popover");
+    const isCellPopover = target instanceof Element && !!target.closest(".tb-choice-picker, .tb-link-editor-popover, .tb-attachment-popover");
     if (activeCellElement && !activeCellElement.contains(targetNode) && !isCellPopover) clearActiveCell();
     const headerName = target instanceof Element ? target.closest<HTMLTextAreaElement>("textarea.tb-field-name") : null;
     const header = headerName?.closest<HTMLTableCellElement>("th.tb-header-cell");
@@ -4478,7 +4584,7 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
       activeCellElement.classList.add("is-cell-active");
       return;
     }
-    if (target instanceof Element && target.closest(".tb-multiselect-picker, .tb-link-editor-popover, .tb-attachment-popover, .tb-image-preview-modal")) {
+    if (target instanceof Element && target.closest(".tb-choice-picker, .tb-link-editor-popover, .tb-attachment-popover, .tb-image-preview-modal")) {
       clearActiveCellAppearance();
       return;
     }
@@ -4498,7 +4604,7 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
       if (activeCellElement !== cell || !cell?.isConnected) return;
       const focused = root.ownerDocument.activeElement;
       if (focused instanceof Node && cell.contains(focused)) { cell.classList.add("is-cell-active"); return; }
-      if (focused instanceof Element && focused.closest(".tb-multiselect-picker, .tb-link-editor-popover, .tb-attachment-popover, .tb-image-preview-modal")) {
+      if (focused instanceof Element && focused.closest(".tb-choice-picker, .tb-link-editor-popover, .tb-attachment-popover, .tb-image-preview-modal")) {
         clearActiveCellAppearance();
         return;
       }
@@ -4511,7 +4617,7 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
     if (!cell || !(target instanceof Node) || !cell.contains(target)) return;
     const related = event.relatedTarget;
     if (related instanceof Node && cell.contains(related)) return;
-    if (related instanceof Element && related.closest(".tb-multiselect-picker, .tb-link-editor-popover, .tb-attachment-popover, .tb-image-preview-modal")) {
+    if (related instanceof Element && related.closest(".tb-choice-picker, .tb-link-editor-popover, .tb-attachment-popover, .tb-image-preview-modal")) {
       clearActiveCellAppearance();
       return;
     }
@@ -4519,7 +4625,7 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
       if (activeCellElement !== cell || !cell.isConnected) return;
       const focused = root.ownerDocument.activeElement;
       if (focused instanceof Node && cell.contains(focused)) return;
-      if (focused instanceof Element && focused.closest(".tb-multiselect-picker, .tb-link-editor-popover, .tb-attachment-popover, .tb-image-preview-modal")) {
+      if (focused instanceof Element && focused.closest(".tb-choice-picker, .tb-link-editor-popover, .tb-attachment-popover, .tb-image-preview-modal")) {
         clearActiveCellAppearance();
         return;
       }
@@ -4713,7 +4819,7 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
     if (searchFrame !== null) viewportWindow.cancelAnimationFrame(searchFrame);
     destroyed = true; detachFilterSession(); closeLinkEditors(); disposeTextEditors();
     openGroupConfigPopovers.get(tableKey)?.close(false, true);
-    closeMultiSelectPicker();
+    closeChoicePicker();
     if (displayConfigSessions.get(tableKey) === displayConfigSession) displayConfigSessions.delete(tableKey);
     attachmentCells.forEach((entry) => entry.destroy()); attachmentCells.clear();
     layoutObserver?.disconnect(); proxyResizeObserver?.disconnect();

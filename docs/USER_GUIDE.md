@@ -70,11 +70,15 @@ Links and attachment references do not update automatically when files are renam
 
 ### Single select and multi-select
 
-Select a cell and open its dropdown to choose options. Click a selected option again to deselect it, or use a tag's `×` to remove it.
+Select a cell and open its dropdown. Type to find options in that column. If the name is new, choose **Create “name”** to add it and apply it to the current cell. In multi-select, you can keep picking options and click a selected option again or use its `×` to remove it. In single select, choosing an option closes the list. Use **Clear** to remove the current value.
 
 On desktop, double-click empty space in the cell or an option label to open the option list. Double-clicking the dropdown, a tag's `×`, or a row action button keeps that button's behavior without opening an extra list.
 
-Use **Edit options…** to rename, recolor, or delete options. On desktop, drag option rows to reorder them.
+Use **Edit options…** to rename, recolor, or delete options. Click the swatch beside an option to browse 27 colors. Each column is a color family with light, medium, and dark swatches from top to bottom. Scroll sideways on narrow screens. New options cycle through the top row by default, starting with yellow and ending with gray. On desktop, drag option rows to reorder them.
+
+In a multi-select column menu, open **Tag order**, choose **Alphabetically…** or **By option list…**, and confirm. This saves the new order in all records, including those hidden in the current view. Tags selected later are still added at the end. Views sorted by this column may reorder rows to reflect the new tag order.
+
+If you edit the same table on multiple devices, update the plugin on each device before using a new color. Older versions display unrecognized colors as gray and may save them as gray.
 
 ### Dates and links
 

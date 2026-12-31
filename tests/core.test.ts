@@ -102,9 +102,41 @@ test("[import-export][data-format] Smart Table status fields import as single se
   assert.deepEqual(result.table.views[0].filters.conditions[0]?.value, [field.options?.[0].id]);
   assert.ok(!FIELD_TYPES.includes("status"));
 });
+test("[import-export][data-format] Smart Table import keeps explicit colors and uses the default sequence for missing colors", () => {
+  const options = Array.from({ length: 11 }, (_, index) => ({ label: `Option ${index}`, color: "unknown" }));
+  options[0].color = "Blue-Dark";
+  const { table } = convertSmartTable(JSON.stringify({
+    columns: [{ id: "tags", type: "multiselect", options }],
+    rows: [{ cells: { tags: ["Option 0", "Unlisted"] } }],
+  }));
+  const field = table.fields[0];
+  assert.deepEqual(field.options?.map((option) => option.color), [
+    "blue-dark", "blue", "orange", "green", "pink", "cyan", "red", "purple", "gray", "yellow", "blue", "orange",
+  ]);
+  assert.deepEqual(table.records[0].values[field.id], [field.options![0].id, field.options!.at(-1)!.id]);
+});
 test("[import-export][data-format] legacy Super Table status fields remain readable", () => {
   const table = createDefaultTable(); table.fields[1].type = "status";
   assert.equal(normalizeTable(table).fields[1].type, "status");
+});
+test("[data-format][storage] old and expanded option palettes round-trip without changing table contents", () => {
+  const oldColors = ["gray", "red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink"];
+  for (const colors of [oldColors, OPTION_COLORS]) {
+    const table = readTable(serializeTableBody(fixture()));
+    const [name, single, multiple] = table.fields;
+    for (const field of [single, multiple]) {
+      field.options = colors.map((color) => ({ id: `${field.id}-${color}`, label: color, color }));
+      for (const row of table.records) {
+        const last = field.options.at(-1)!.id;
+        row.values[field.id] = field.type === "multiselect" ? [field.options[0].id, last] : last;
+      }
+    }
+    table.views[0].filters = filtersFor(single.id, [single.options!.at(-1)!.id], "eq");
+    const reloaded = readTable(serializeTableBody(table));
+    reloaded.records[0].values[name.id] = "Unrelated edit";
+    table.records[0].values[name.id] = "Unrelated edit";
+    assert.equal(serializeTableBody(reloaded), serializeTableBody(table));
+  }
 });
 test("[data-format] legacy date-time fields normalize to the unified date type and retain display precision", () => {
   const table = normalizeTable({
@@ -1663,7 +1695,7 @@ test("[storage][table-block][layout] saving a lower-row choice keeps the tall wi
       const cell = root.querySelector<HTMLElement>(`tr[data-row-id="tall-39"] td[data-field-id="${choice.id}"]`)!;
       pointerClick(cell);
       click(byLabel(cell, `Choose ${choice.name}`));
-      shownMenus.at(-1)!.items.find((item) => item.title === label)!.action!({});
+      click(byEditorName(document.querySelector(".tb-choice-picker")!, label));
       for (let i = 0; i < 10; i++) await Promise.resolve();
     };
     await chooseLastRow("MAC");
@@ -2165,7 +2197,7 @@ for (const mode of ["live-preview", "reading"] as const) {
       const cell = root.querySelector<HTMLElement>(`${rowSelector} td[data-field-id="${field.id}"]`)!;
       pointerClick(cell);
       click(byLabel(cell, `Choose ${field.name}`));
-      shownMenus.at(-1)!.items.find((item) => item.title === mac.label)!.action!({});
+      click(byEditorName(document.querySelector(".tb-choice-picker")!, mac.label));
       await waitForCondition(() => rowGroup() === mac.label, "record moved to the destination group");
       assert.equal(root.querySelectorAll(rowSelector).length, 1);
       for (let frame = 0; frame < 3; frame++) await new Promise<void>((resolve) => dom.window.requestAnimationFrame(() => resolve()));
@@ -4071,100 +4103,54 @@ test("[layout] outside pointerdown closes an Obsidian menu immediately", () => {
   assert.equal(menu.hidden, true);
   ui.cleanup();
 });
-test("[fields] column names edit inline; option menus mark the selected choice", async () => {
-  const ui = mount(); const name = ui.root.querySelector<HTMLTextAreaElement>(".tb-field-name")!;
-  name.value = "工具名称"; name.dispatchEvent(new dom.window.Event("change")); await settle(); assert.equal(ui.saved()?.fields[0].name, "工具名称");
-  const pill = ui.root.querySelector(".tb-cell .tb-pill")!; click(pill); click(pill.closest("td")!.querySelector(".tb-cell-action")!);
-  const menu = shownMenus.at(-1)!; assert.equal(menu.items.find((item) => item.title === "PC")?.icon, "check");
-  assert.ok(menu.items.every((item) => !item.titleFragment?.querySelector(".tb-config-menu-label")), "cell option menus retain their own layout");
-  assert.deepEqual(menu.items.slice(0, 2).map((item) => [item.title, item.section]), [["PC", "super-table-choices"], ["MAC", "super-table-choices"]]);
-  assert.deepEqual(menu.items.slice(2).map((item) => item.title), ["Clear", "New option…", "Edit options…"], "choice actions stay after the ordered options");
-  assert.ok(menu.items.slice(2).every((item) => !item.section), "choice actions keep the host menu layout"); ui.cleanup();
-});
-function visibleChoiceChecks(menu: Menu): boolean[] {
-  const preview = new JSDOM("<!doctype html><head></head><body><div class='menu'></div></body>");
+test("[fields] column names edit inline", async () => {
+  const ui = mount();
   try {
-    const doc = preview.window.document;
-    const style = doc.createElement("style"); style.textContent = readFileSync("styles.css", "utf8"); doc.head.append(style);
-    return menu.items.slice(0, 2).map((item) => {
-      const row = doc.createElement("div"); row.className = "menu-item";
-      if (item.section) row.dataset.section = item.section;
-      const icon = doc.createElement("div"); icon.className = "menu-item-icon"; icon.textContent = item.icon;
-      if (item.icon) icon.append(doc.createElementNS("http://www.w3.org/2000/svg", "svg"));
-      const title = doc.createElement("div"); title.className = "menu-item-title";
-      assert.ok(item.titleFragment, "choice titles must retain the renderer's DOM markup");
-      title.append(doc.importNode(item.titleFragment, true)); row.append(icon, title); doc.querySelector(".menu")!.append(row);
-      assert.equal(icon.querySelector("svg") !== null, item.icon === "check", "only selected options render a check SVG");
-      return item.icon === "check" && preview.window.getComputedStyle(icon).visibility === "visible";
-    });
-  } finally { preview.window.close(); }
-}
+    const name = ui.root.querySelector<HTMLTextAreaElement>(".tb-field-name")!;
+    name.value = "工具名称";
+    name.dispatchEvent(new dom.window.Event("change"));
+    await settle();
+    assert.equal(ui.saved()?.fields[0].name, "工具名称");
+  } finally { ui.cleanup(); }
+});
 
-function openMultiChoicePanel(root: HTMLElement, fieldId: string): HTMLDivElement {
+function openChoicePanel(root: HTMLElement, fieldId: string): HTMLDivElement {
   const cell = root.querySelector<HTMLTableCellElement>(`td[data-field-id="${fieldId}"]`)!;
-  pointerClick(cell); click(cell.querySelector(".tb-cell-action")!);
-  const panel = document.querySelector<HTMLDivElement>(".tb-multiselect-picker"); assert.ok(panel);
+  pointerClick(cell); click(cell.querySelector("[data-choice-trigger]")!);
+  const panel = document.querySelector<HTMLDivElement>(".tb-choice-picker");
+  assert.ok(panel);
   return panel;
 }
 
-test("[fields][layout] single-choice menus show the check only on the selected choice when switching or clearing", async () => {
+function choiceSearch(panel: Element, value: string): HTMLInputElement {
+  const input = panel.querySelector<HTMLInputElement>(".tb-choice-picker-search")!;
+  input.value = value;
+  input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  return input;
+}
+
+test("[fields][layout] single choice and old status show selection, save and close, and can be cleared", async () => {
   for (const type of ["select", "status"] as const) {
     const table = fixture(); const field = table.fields[1]; field.type = type;
     const ui = mount(table);
-    const open = () => {
-      const cell = ui.root.querySelector(`td[data-field-id="${field.id}"]`)!;
-      click(cell); click(cell.querySelector(".tb-cell-action")!);
-      const menu = shownMenus.at(-1)!;
-      assert.equal(menu.useNativeMenu, false);
-      assert.deepEqual(menu.items.slice(0, 2).map((item) => item.title), ["PC", "MAC"]);
-      assert.deepEqual(menu.items.slice(0, 2).map((item) => item.section), ["super-table-choices", "super-table-choices"], "the public section is limited to choice options");
-      assert.deepEqual(menu.items.slice(2).map((item) => item.title), ["Clear", "New option…", "Edit options…"], "clear and option management actions remain in their original order");
-      assert.ok(menu.items.slice(2).every((item) => !item.section), "actions stay in the host menu layout");
-      assert.ok(menu.items.slice(0, 2).every((item) => !item.titleFragment?.querySelector(".tb-choice-option-unselected")), "choice titles no longer need an unselected marker");
-      return menu;
-    };
+    const open = () => openChoicePanel(ui.root, field.id);
+    const checks = (panel: Element) => [...panel.querySelectorAll(".tb-choice-picker-option")].map((button) => button.getAttribute("aria-pressed"));
     try {
-      let menu = open(); assert.deepEqual(visibleChoiceChecks(menu), [true, false]);
-      await menu.items[1].action!({});
+      let panel = open();
+      assert.equal(panel.getAttribute("role"), "dialog");
+      assert.deepEqual([...panel.querySelectorAll(".tb-choice-picker-option-label")].map((label) => label.textContent), ["PC", "MAC"]);
+      assert.deepEqual(checks(panel), ["true", "false"]);
+      click(byEditorName(panel, "MAC")); await settle();
+      assert.equal(panel.isConnected, false);
       assert.equal(ui.saved()!.records[0].values[field.id], field.options![1].id);
-      menu = open(); assert.deepEqual(visibleChoiceChecks(menu), [false, true]);
-      await menu.items[1].action!({});
+      panel = open(); assert.deepEqual(checks(panel), ["false", "true"]);
+      click(byEditorName(panel, "MAC")); await settle();
       assert.equal(ui.saved()!.records[0].values[field.id], field.options![1].id);
-      await open().items.find((item) => item.title === "Clear")!.action!({});
+      click(byEditorName(open(), "Clear")); await settle();
       assert.equal(ui.saved()!.records[0].values[field.id], "");
-      assert.deepEqual(visibleChoiceChecks(open()), [false, false]);
+      assert.deepEqual(checks(open()), ["false", "false"]);
     } finally { ui.cleanup(); }
   }
-});
-test("[fields][layout] choice sections reserve an empty leading icon slot without adding an unselected SVG", () => {
-  const preview = new JSDOM("<!doctype html><head></head><body></body>");
-  try {
-    const doc = preview.window.document;
-    const style = doc.createElement("style"); style.textContent = readFileSync("styles.css", "utf8"); doc.head.append(style);
-    const menu = doc.createElement("div"); menu.className = "menu"; doc.body.append(menu);
-    const row = (titleText: string, iconName?: string) => {
-      const item = doc.createElement("div"); item.className = "menu-item"; item.dataset.section = "super-table-choices";
-      const icon = doc.createElement("div"); icon.className = "menu-item-icon";
-      if (iconName) icon.append(doc.createElementNS("http://www.w3.org/2000/svg", "svg"));
-      const title = doc.createElement("div"); title.className = "menu-item-title"; title.textContent = titleText;
-      item.append(icon, title); menu.append(item); return { item, icon, title };
-    };
-    const selected = row("Selected choice", "check");
-    const unselected = row("Unselected choice");
-    assert.equal(selected.icon.querySelector("svg") !== null, true);
-    assert.equal(unselected.icon.querySelector("svg"), null, "the unselected option has no check SVG");
-    assert.equal(unselected.item.dataset.section, selected.item.dataset.section, "both option rows use the same public section");
-    const selectedStyle = preview.window.getComputedStyle(selected.icon);
-    const unselectedStyle = preview.window.getComputedStyle(unselected.icon);
-    assert.notEqual(unselectedStyle.display, "none", "the empty leading icon element remains in layout");
-    assert.notEqual(unselectedStyle.width, "", "the empty icon element keeps a reserved leading width");
-    assert.equal(unselectedStyle.width, selectedStyle.width, "selected and unselected titles share the same leading slot");
-    assert.equal(unselected.title.previousElementSibling, unselected.icon, "the title follows the leading slot in the host menu row");
-    const unrelated = row("Unrelated action"); delete unrelated.item.dataset.section;
-    const nestedIcon = doc.createElement("span"); nestedIcon.className = "menu-item-icon"; unselected.title.append(nestedIcon);
-    assert.equal(preview.window.getComputedStyle(unrelated.icon).width, "", "unmarked menus keep the host icon layout");
-    assert.equal(preview.window.getComputedStyle(nestedIcon).width, "", "icons inside a title do not become leading slots");
-  } finally { preview.window.close(); }
 });
 test("[views][layout] configuration menu sections keep text, content icons and checks in their own columns", () => {
   const preview = new JSDOM("<!doctype html><head></head><body></body>");
@@ -4206,36 +4192,36 @@ test("[fields][interaction][layout] multi-choice panels keep all options visible
   const ui = mount(); const field = ui.table.fields[2]; const [a, b] = field.options!;
   const style = document.createElement("style"); style.textContent = readFileSync("styles.css", "utf8"); document.head.append(style);
   try {
-    const panel = openMultiChoicePanel(ui.root, field.id);
-    const buttons = [...panel.querySelectorAll<HTMLButtonElement>("[role='menuitemcheckbox']")];
+    const panel = openChoicePanel(ui.root, field.id);
+    const buttons = [...panel.querySelectorAll<HTMLButtonElement>(".tb-choice-picker-option")];
     const states = () => buttons.map((button) => ({
-      checked: button.getAttribute("aria-checked"),
-      visible: dom.window.getComputedStyle(button.querySelector(".tb-multiselect-option-check")!).visibility,
+      checked: button.getAttribute("aria-pressed"),
+      visible: dom.window.getComputedStyle(button.querySelector(".tb-choice-picker-option-check")!).visibility,
     }));
     const expectStates = (checked: boolean[]) => assert.deepEqual(states(), checked.map((value) => ({ checked: String(value), visible: value ? "visible" : "hidden" })));
     const toggle = async (index: number, values: string[], checked: boolean[]) => {
       click(buttons[index]);
       await waitForCondition(() => JSON.stringify(ui.saved()?.records[0].values[field.id]) === JSON.stringify(values)
-        && buttons.every((button, i) => button.getAttribute("aria-checked") === String(checked[i])), "multi-choice save and selected state update");
-      assert.equal(document.querySelector(".tb-multiselect-picker"), panel); assert.ok(panel.isConnected);
+        && buttons.every((button, i) => button.getAttribute("aria-pressed") === String(checked[i])), "multi-choice save and selected state update");
+      assert.equal(document.querySelector(".tb-choice-picker"), panel); assert.ok(panel.isConnected);
       expectStates(checked);
       const trigger = ui.root.querySelector<HTMLButtonElement>(`td[data-field-id="${field.id}"] [data-choice-trigger]`)!;
       assert.equal(trigger.getAttribute("aria-expanded"), "true"); assert.equal(trigger.getAttribute("aria-controls"), panel.id);
     };
-    assert.equal(panel.getAttribute("role"), "menu");
-    assert.deepEqual(buttons.map((button) => button.querySelector(".tb-multiselect-option-label")?.textContent), ["A", "B"]);
+    assert.equal(panel.getAttribute("role"), "dialog");
+    assert.deepEqual(buttons.map((button) => button.querySelector(".tb-choice-picker-option-label")?.textContent), ["A", "B"]);
     assert.ok(buttons.every((button) => !button.disabled)); expectStates([true, true]);
     assert.equal(ui.saved(), null);
     await toggle(0, [b.id], [false, true]);
     await toggle(0, [b.id, a.id], [true, true]);
     click(buttons[0]); click(buttons[1]);
     await waitForCondition(() => Array.isArray(ui.saved()?.records[0].values[field.id])
-      && (ui.saved()!.records[0].values[field.id] as string[]).length === 0 && buttons.every((button) => button.getAttribute("aria-checked") === "false"), "queued multi-choice toggles");
+      && (ui.saved()!.records[0].values[field.id] as string[]).length === 0 && buttons.every((button) => button.getAttribute("aria-pressed") === "false"), "queued multi-choice toggles");
     expectStates([false, false]); assert.ok(panel.isConnected);
     await toggle(1, [b.id], [false, true]);
     buttons[1].dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    const reopened = openMultiChoicePanel(ui.root, field.id);
-    assert.deepEqual([...reopened.querySelectorAll("[role='menuitemcheckbox']")].map((button) => button.getAttribute("aria-checked")), ["false", "true"]);
+    const reopened = openChoicePanel(ui.root, field.id);
+    assert.deepEqual([...reopened.querySelectorAll(".tb-choice-picker-option")].map((button) => button.getAttribute("aria-pressed")), ["false", "true"]);
   } finally { ui.cleanup(); style.remove(); }
 });
 test("[fields][interaction] multi-choice keyboard navigation and dismissal retain values and restore focus", () => {
@@ -4249,14 +4235,14 @@ test("[fields][interaction] multi-choice keyboard navigation and dismissal retai
     };
     const trigger = () => ui.root.querySelector<HTMLButtonElement>(`td[data-field-id="${field.id}"] [data-choice-trigger]`)!;
     try {
-      let panel = openMultiChoicePanel(ui.root, field.id);
-      const items = [...panel.querySelectorAll<HTMLButtonElement>("[role='menuitemcheckbox'], [role='menuitem']")];
-      assert.equal(document.activeElement, items[0]);
+      let panel = openChoicePanel(ui.root, field.id);
+      const items = [...panel.querySelectorAll<HTMLButtonElement>("button")];
+      assert.equal(document.activeElement, panel.querySelector("input"));
       key("ArrowUp"); assert.equal(document.activeElement, items.at(-1));
       key("ArrowDown"); assert.equal(document.activeElement, items[0]);
       key("End"); assert.equal(document.activeElement, items.at(-1));
       key("Home"); assert.equal(document.activeElement, items[0]);
-      key("ArrowDown"); assert.equal(document.activeElement, items[1]);
+      key("ArrowDown"); assert.equal(document.activeElement, items[1 % items.length]);
       const anchor = trigger();
       const focus = anchor.focus.bind(anchor);
       anchor.focus = (options) => {
@@ -4266,11 +4252,11 @@ test("[fields][interaction] multi-choice keyboard navigation and dismissal retai
       key("Escape");
       assert.equal(panel.isConnected, false); assert.equal(document.activeElement, anchor);
       assert.equal(anchor.getAttribute("aria-expanded"), "false"); assert.equal(anchor.hasAttribute("aria-controls"), false);
-      panel = openMultiChoicePanel(ui.root, field.id);
+      panel = openChoicePanel(ui.root, field.id);
       const pointerAnchor = trigger();
       outside.dispatchEvent(new dom.window.Event("pointerdown", { bubbles: true }));
       assert.equal(panel.isConnected, false); assert.equal(pointerAnchor.getAttribute("aria-expanded"), "false");
-      panel = openMultiChoicePanel(ui.root, field.id); const focusAnchor = trigger(); outside.focus();
+      panel = openChoicePanel(ui.root, field.id); const focusAnchor = trigger(); outside.focus();
       assert.equal(panel.isConnected, false); assert.equal(focusAnchor.getAttribute("aria-expanded"), "false");
       assert.equal(ui.saved(), null, "navigation and dismissal must not write cell values");
     } finally { ui.cleanup(); outside.remove(); }
@@ -4281,8 +4267,8 @@ test("[fields][interaction][layout] long multi-choice lists scroll keyboard targ
   field.options = Array.from({ length: 40 }, (_, index) => ({ id: `option-${index}`, label: `Option ${index}`, color: "gray" }));
   const ui = mount(table);
   try {
-    const panel = openMultiChoicePanel(ui.root, field.id);
-    const list = panel.querySelector<HTMLElement>(".tb-multiselect-options")!;
+    const panel = openChoicePanel(ui.root, field.id);
+    const list = panel.querySelector<HTMLElement>(".tb-choice-picker-options")!;
     const buttons = [...list.querySelectorAll<HTMLButtonElement>("button")];
     Object.defineProperty(list, "getBoundingClientRect", { value: () => ({ top: 100, bottom: 300 }) });
     Object.defineProperty(buttons[39], "getBoundingClientRect", { value: () => ({ top: 1300, bottom: 1332 }) });
@@ -4307,13 +4293,13 @@ test("[fields][interaction] failed multi-choice saves retain previous values and
     root, sourcePath: `${table.tableId}.md`, save: async () => { attempts++; throw new Error("choice conflict"); },
   });
   try {
-    const panel = openMultiChoicePanel(root, field.id);
-    click(panel.querySelector("[role='menuitemcheckbox']")!);
+    const panel = openChoicePanel(root, field.id);
+    click(panel.querySelector(".tb-choice-picker-option")!);
     await waitForCondition(() => attempts === 1 && notices.at(-1)?.includes("choice conflict") === true, "failed multi-choice save");
     assert.equal(JSON.stringify(table), original);
     assert.deepEqual([...root.querySelectorAll(`td[data-field-id="${field.id}"]`)[0].querySelectorAll(".tb-tag")].map((tag) => tag.textContent?.replace("×", "")), ["A", "B"]);
-    const visiblePanel = document.querySelector(".tb-multiselect-picker") ?? openMultiChoicePanel(root, field.id);
-    assert.deepEqual([...visiblePanel.querySelectorAll("[role='menuitemcheckbox']")].map((button) => button.getAttribute("aria-checked")), ["true", "true"]);
+    const visiblePanel = document.querySelector(".tb-choice-picker") ?? openChoicePanel(root, field.id);
+    assert.deepEqual([...visiblePanel.querySelectorAll(".tb-choice-picker-option")].map((button) => button.getAttribute("aria-pressed")), ["true", "true"]);
   } finally { controller.destroy(); root.remove(); }
 });
 test("[fields][interaction] destroying the table removes multi-choice panel listeners", () => {
@@ -4333,7 +4319,7 @@ test("[fields][interaction] destroying the table removes multi-choice panel list
     } as any;
   });
   try {
-    const panel = openMultiChoicePanel(ui.root, field.id);
+    const panel = openChoicePanel(ui.root, field.id);
     assert.ok(subscriptions.some((entry) => entry.type === "keydown"));
     assert.ok(subscriptions.some((entry) => entry.type === "resize"));
     ui.controller.destroy();
@@ -4605,8 +4591,7 @@ test("[views] editing a field outside active sort, group and filter rules update
     const platformCell = ui.root.querySelector<HTMLElement>(`td[data-field-id="${platform.id}"]`)!;
     click(platformCell);
     click(platformCell.querySelector(".tb-cell-action")!);
-    const menu = shownMenus.at(-1)!;
-    await menu.items.find((item) => item.title === "MAC")!.action!({});
+    click(byEditorName(document.querySelector(".tb-choice-picker")!, "MAC"));
     await settle();
     assert.notEqual(ui.root.querySelector(".tb-grid"), grid, "editing a filtered field must rebuild the view");
     assert.equal(ui.root.querySelectorAll(".tb-data-row").length, 0, "the updated row should no longer match the filter");
@@ -4654,9 +4639,11 @@ test("[interaction] cell selection does not open a menu, save or rebuild; focus 
   const elsewhere = document.createElement("button"); document.body.append(elsewhere); elsewhere.focus();
   await settle();
   assert.equal(cell.classList.contains("is-cell-active"), false); elsewhere.remove();
-  shownMenus.at(-1)!.items.find(item => item.title === "MAC")!.action!({}); await settle();
+  assert.equal(document.querySelector(".tb-choice-picker"), null);
+  const panel = openChoicePanel(ui.root, ui.table.fields[1].id);
+  click(byEditorName(panel, "MAC")); await settle();
   const updated = ui.root.querySelector(`td[data-field-id="${ui.table.fields[1].id}"]`)!;
-  assert.equal(updated.classList.contains("is-cell-active"), false);
+  assert.equal(document.activeElement, updated.querySelector("[data-choice-trigger]"));
   assert.equal(updated.querySelector(".tb-choice-label")!.textContent, "MAC");
   assert.equal(ui.root.querySelector(".tb-grid"), grid);
   pointerClick(updated as HTMLElement);
@@ -4680,7 +4667,7 @@ test("[interaction][fields] double-clicking choice cell content opens options wi
         const menusBefore = shownMenus.length;
         pointerClick(target);
         assert.equal(shownMenus.length, menusBefore);
-        assert.equal(document.querySelector(".tb-multiselect-picker"), null, "a single click only selects the cell");
+        assert.equal(document.querySelector(".tb-choice-picker"), null, "a single click only selects the cell");
         target.dispatchEvent(new dom.window.Event("pointerdown", { bubbles: true }));
         const press = new dom.window.MouseEvent("mousedown", { bubbles: true, cancelable: true, detail: 2 });
         target.dispatchEvent(press);
@@ -4690,27 +4677,22 @@ test("[interaction][fields] double-clicking choice cell content opens options wi
         target.dispatchEvent(doubleClick);
         assert.equal(doubleClick.defaultPrevented, true);
         assert.equal(ui.saved(), null, "opening the list does not save a value");
+        assert.equal(shownMenus.length, menusBefore);
+        const panel = document.querySelector(".tb-choice-picker")!;
+        assert.ok(panel);
+        const trigger = cell.querySelector("[data-choice-trigger]")!;
+        assert.equal(trigger.getAttribute("aria-controls"), panel.id);
+        assert.equal(trigger.getAttribute("aria-expanded"), "true");
+        const option = panel.querySelector<HTMLButtonElement>(".tb-choice-picker-option")!;
+        assert.equal(option.getAttribute("aria-pressed"), String(!empty));
+        click(option); await settle();
         if (type === "multiselect") {
-          assert.equal(shownMenus.length, menusBefore);
-          const panel = document.querySelector(".tb-multiselect-picker")!;
-          assert.ok(panel);
-          const trigger = cell.querySelector("[data-choice-trigger]")!;
-          assert.equal(trigger.getAttribute("aria-controls"), panel.id);
-          assert.equal(trigger.getAttribute("aria-expanded"), "true");
-          const option = panel.querySelector<HTMLButtonElement>(".tb-multiselect-option")!;
-          assert.equal(option.getAttribute("aria-checked"), String(!empty));
-          click(option); await settle();
           assert.deepEqual(ui.saved()?.records[0].values[field.id], empty ? [field.options![0].id] : []);
-          assert.equal(document.querySelector(".tb-multiselect-picker"), panel, "continuous selection remains available");
-          panel.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-          assert.equal(document.querySelector(".tb-multiselect-picker"), null);
-          assert.equal(document.activeElement?.getAttribute("data-choice-trigger"), "true");
-        } else {
-          assert.equal(shownMenus.length, menusBefore + 1, "the menu opens exactly once");
-          shownMenus.at(-1)!.items.find((item) => item.section === "super-table-choices")!.action!({});
-          await settle();
-          assert.equal(ui.saved()?.records[0].values[field.id], field.options![0].id);
-        }
+          assert.equal(document.querySelector(".tb-choice-picker"), panel, "continuous selection remains available");
+          document.activeElement?.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        } else assert.equal(ui.saved()?.records[0].values[field.id], field.options![0].id);
+        assert.equal(document.querySelector(".tb-choice-picker"), null);
+        assert.equal(document.activeElement?.getAttribute("data-choice-trigger"), "true");
       } finally { ui.cleanup(); host.remove(); }
     }
   }
@@ -4730,19 +4712,19 @@ test("[interaction][fields] choice cell double-clicks leave dropdown and remove 
       };
       const trigger = cell().querySelector<HTMLButtonElement>(".tb-cell-action")!;
       click(trigger);
-      const panel = document.querySelector(".tb-multiselect-picker");
+      const panel = document.querySelector(".tb-choice-picker");
       doubleClick(trigger.querySelector("svg") ?? trigger);
-      assert.equal(shownMenus.length, menusBefore + (type === "multiselect" ? 0 : 1));
-      assert.equal(document.querySelector(".tb-multiselect-picker"), panel, "double-click must not toggle the dropdown a second time");
-      if (panel) panel.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      assert.equal(shownMenus.length, menusBefore);
+      assert.equal(document.querySelector(".tb-choice-picker"), panel, "double-click must not toggle the dropdown a second time");
+      if (panel) document.activeElement?.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       pointerClick(cell());
       const remove = cell().querySelector<HTMLButtonElement>(".tb-choice-remove, .tb-tag-remove")!;
       doubleClick(remove.querySelector("svg") ?? remove);
       assert.equal(ui.saved(), null);
       click(remove); await settle();
       assert.deepEqual(ui.saved()?.records[0].values[field.id], type === "multiselect" ? [field.options![1].id] : "");
-      assert.equal(shownMenus.length, menusBefore + (type === "multiselect" ? 0 : 1));
-      assert.equal(document.querySelector(".tb-multiselect-picker"), null, "removing a value must not open options");
+      assert.equal(shownMenus.length, menusBefore);
+      assert.equal(document.querySelector(".tb-choice-picker"), null, "removing a value must not open options");
     } finally { ui.cleanup(); }
   }
 });
@@ -6078,9 +6060,104 @@ test("[interaction] link text opens valid URLs directly; blank space and editing
     assert.deepEqual(opened, ["https://example.com/", "https://example.org/path"]);
   } finally { window.open = originalOpen; }
 });
+function openTagOrderConfirmation(root: HTMLElement, action: "Alphabetically…" | "By option list…") {
+  click(root.querySelectorAll(".tb-header-menu")[2]);
+  const menu = shownMenus.at(-1)!;
+  const tagOrder = menu.items.find((item) => item.title === "Tag order")!.child!;
+  assert.deepEqual(tagOrder.items.map((item) => item.title), ["Alphabetically…", "By option list…"]);
+  const completion = tagOrder.items.find((item) => item.title === action)!.action!({});
+  const dialog = document.querySelector<HTMLElement>(".tb-confirm-modal")!;
+  assert.ok(dialog);
+  assert.equal(dialog.querySelector("select"), null);
+  assert.ok(dialog.querySelector(".tb-dialog-message")?.textContent?.includes("will be added at the end"));
+  assert.ok(byEditorName(dialog, "Confirm").classList.contains("mod-cta"));
+  return { completion, dialog };
+}
+test("[fields][interaction][data-format] tag order is a confirmed one-time sort of all records in the column", async () => {
+  const table = fixture();
+  const field = table.fields[2];
+  const [a, b] = field.options!;
+  const [visible, hidden] = table.records;
+  visible.values[field.id] = [b.id, a.id];
+  hidden.values[field.id] = [b.id, "unresolved-option", a.id];
+  field.tagOrder = "alphabetical";
+  const platform = table.fields[1];
+  table.views[0].filters = filtersFor(platform.id, [platform.options![0].id]);
+  const ui = mount(table, true);
+  const tags = () => [...ui.root.querySelectorAll(`td[data-field-id="${field.id}"] .tb-tag > span:first-child`)].map((tag) => tag.textContent);
+  try {
+    assert.deepEqual(tags(), ["B", "A"], "a preview-build display setting must not keep sorting cells");
+    click(ui.root.querySelectorAll(".tb-header-menu")[1]);
+    const singleMenu = shownMenus.at(-1)!;
+    assert.ok(singleMenu.items.every((item) => item.title !== "Tag order"));
+    singleMenu.hide();
+
+    let form = openTagOrderConfirmation(ui.root, "Alphabetically…");
+    click(byEditorName(form.dialog, "Cancel"));
+    await form.completion;
+    assert.equal(ui.saved(), null);
+    assert.deepEqual(tags(), ["B", "A"]);
+
+    form = openTagOrderConfirmation(ui.root, "Alphabetically…");
+    click(byEditorName(form.dialog, "Confirm"));
+    await form.completion;
+    const sorted = ui.saved()!;
+    assert.deepEqual(tags(), ["A", "B"]);
+    assert.deepEqual(sorted.fields[2].options, field.options);
+    assert.equal(Object.hasOwn(sorted.fields[2], "tagOrder"), false);
+    assert.deepEqual(sorted.records.map((row) => row.values[field.id]), [[a.id, b.id], [a.id, b.id, "unresolved-option"]]);
+    assert.deepEqual(sorted.records.map((row) => row.values[platform.id]), table.records.map((row) => row.values[platform.id]));
+    assert.deepEqual(sorted.views, table.views);
+    assert.deepEqual(readTable(serializeTableBody(sorted)).records, sorted.records);
+
+    form = openTagOrderConfirmation(ui.root, "Alphabetically…");
+    click(byEditorName(form.dialog, "Confirm"));
+    await form.completion;
+    assert.equal(ui.saved(), sorted, "sorting an already sorted column must not write the note");
+  } finally { ui.cleanup(); }
+});
+test("[fields][interaction] new tags append after a one-time sort and option order can be applied separately", async () => {
+  const table = fixture();
+  const field = table.fields[2];
+  const [zebra, apple] = field.options!;
+  zebra.label = "zebra"; apple.label = "Apple";
+  const apricot = { id: "apricot", label: "apricot", color: "green" };
+  field.options!.push(apricot);
+  const row = table.records[0];
+  row.values[field.id] = [zebra.id, apple.id];
+  const ui = mount(table);
+  const cell = () => ui.root.querySelector<HTMLTableCellElement>(`tr[data-row-id="${row.id}"] td[data-field-id="${field.id}"]`)!;
+  const labels = () => [...cell().querySelectorAll(".tb-tag > span:first-child")].map((tag) => tag.textContent);
+  const sort = async (action: "Alphabetically…" | "By option list…") => {
+    const form = openTagOrderConfirmation(ui.root, action);
+    click(byEditorName(form.dialog, "Confirm"));
+    await form.completion;
+  };
+  try {
+    await sort("Alphabetically…");
+    assert.deepEqual(labels(), ["Apple", "zebra"]);
+    const picker = openChoicePanel(ui.root, field.id);
+    assert.deepEqual([...picker.querySelectorAll(".tb-choice-picker-option-label")].map((label) => label.textContent), ["zebra", "Apple", "apricot"]);
+    const add = byEditorName(picker, apricot.label);
+    click(add); await settle();
+    assert.equal(add.getAttribute("aria-pressed"), "true");
+    assert.deepEqual(labels(), ["Apple", "zebra", "apricot"]);
+    assert.deepEqual(ui.saved()!.records[0].values[field.id], [apple.id, zebra.id, apricot.id]);
+    picker.querySelector("input")!.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await sort("By option list…");
+    assert.deepEqual(labels(), ["zebra", "Apple", "apricot"]);
+    assert.deepEqual(ui.saved()!.records[0].values[field.id], [zebra.id, apple.id, apricot.id]);
+    pointerClick(cell());
+    const remove = byLabel(cell(), "Remove Apple");
+    assert.equal(remove.closest(".tb-tag")?.firstElementChild?.textContent, "Apple");
+    click(remove); await settle();
+    assert.deepEqual(labels(), ["zebra", "apricot"]);
+    assert.deepEqual(ui.saved()!.records[0].values[field.id], [zebra.id, apricot.id]);
+  } finally { ui.cleanup(); }
+});
 test("[fields] option editor uses compact color controls and preserves stable IDs across rename", async () => {
   const ui = mount(); const pill = ui.root.querySelector(".tb-cell .tb-pill")!; click(pill); click(pill.closest("td")!.querySelector(".tb-cell-action")!);
-  shownMenus.at(-1)!.items.find((item) => item.title === "Edit options…")!.action!({});
+  click(byEditorName(document.querySelector(".tb-choice-picker")!, "Edit options…"));
   assert.equal(document.querySelectorAll(".tb-option-color-trigger").length, 2);
   assert.equal(document.querySelectorAll(".tb-swatch").length, 0);
   const input = document.querySelector<HTMLInputElement>(".tb-option-name")!; input.value = "Desktop"; input.dispatchEvent(new dom.window.Event("input"));
@@ -6204,22 +6281,46 @@ test("[fields] column option colors open in a compact picker and save the select
   assert.equal(trigger.getAttribute("aria-label"), null);
   click(trigger);
   const picker = document.querySelector<HTMLElement>(".tb-option-color-picker")!;
-  assert.equal(picker.querySelectorAll(".tb-option-color-choice").length, OPTION_COLORS.length);
+  const swatches = [...picker.querySelectorAll<HTMLButtonElement>(".tb-option-color-choice")];
+  const ordered = ["yellow", "blue", "orange", "green", "pink", "cyan", "red", "purple", "gray"];
+  assert.equal(swatches.length, 27);
+  assert.equal(picker.style.getPropertyValue("--tb-option-color-columns"), "9");
+  assert.deepEqual(swatches.map((button) => button.dataset.color), [
+    ...ordered, ...ordered.map((color) => `${color}-medium`), ...ordered.map((color) => `${color}-dark`),
+  ]);
+  assert.equal(document.activeElement, swatches.find((button) => button.dataset.color === option.color));
   assert.equal(picker.querySelector("[aria-label], [title]"), null);
   picker.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   assert.equal(document.querySelector(".tb-option-color-picker"), null);
   assert.equal(trigger.getAttribute("aria-expanded"), "false");
   click(trigger);
   const reopenedPicker = document.querySelector<HTMLElement>(".tb-option-color-picker")!;
-  click(reopenedPicker.querySelector<HTMLButtonElement>('[data-color="purple"]')!);
+  const key = (value: string) => reopenedPicker.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: value, bubbles: true }));
+  key("ArrowRight");
+  assert.equal((document.activeElement as HTMLElement).dataset.color, "pink");
+  key("ArrowDown");
+  assert.equal((document.activeElement as HTMLElement).dataset.color, "pink-medium");
+  const last = reopenedPicker.querySelector<HTMLButtonElement>('[data-color="gray-dark"]')!;
+  last.getBoundingClientRect = () => ({ left: 160, right: 186, top: 214, bottom: 240 }) as DOMRect;
+  reopenedPicker.getBoundingClientRect = () => ({ left: 0, top: 0 }) as DOMRect;
+  Object.defineProperties(reopenedPicker, { clientWidth: { value: 120 }, clientHeight: { value: 160 } });
+  key("End");
+  assert.equal(document.activeElement, last);
+  assert.equal(reopenedPicker.scrollLeft, 66, "keyboard navigation reveals offscreen columns");
+  assert.equal(reopenedPicker.scrollTop, 80, "keyboard navigation reveals offscreen rows");
+  click(reopenedPicker.querySelector<HTMLButtonElement>('[data-color="green-dark"]')!);
   assert.equal(document.querySelector(".tb-option-color-picker"), null);
   const updatedTrigger = findTrigger()!;
-  assert.ok(updatedTrigger.classList.contains("tb-color-purple"));
+  assert.ok(updatedTrigger.classList.contains("tb-color-green-dark"));
   assert.equal(updatedTrigger.querySelector(".tb-option-color-preview, .svg-icon"), null);
   click(byEditorName(document.body, "Save")); await settle();
   const saved = ui.saved()!;
-  assert.equal(saved.fields[1].options!.find((item) => item.id === option.id)!.color, "purple");
+  assert.equal(saved.fields[1].options!.find((item) => item.id === option.id)!.color, "green-dark");
   assert.equal(saved.fields[1].options!.find((item) => item.id === option.id)!.label, option.label);
+  assert.deepEqual(saved.records, ui.table.records);
+  assert.deepEqual(saved.views, ui.table.views);
+  assert.ok(ui.root.querySelector(`td[data-field-id="${field.id}"] .tb-pill.tb-color-green-dark`));
+  assert.ok(openChoicePanel(ui.root, field.id).querySelector(".tb-choice-picker-option-label.tb-color-green-dark"));
   ui.cleanup();
 });
 test("[fields] column editor adds blank options on demand and ignores untouched pending rows", async () => {
@@ -6246,17 +6347,18 @@ test("[fields] column editor adds blank options on demand and ignores untouched 
   assert.deepEqual(savedOptions.map((option) => option.label), [...originalLabels, "New label"]);
   ui.cleanup();
 });
-test("[fields] added multi-select options cycle through the color palette in order", () => {
+test("[fields] added multi-select options alternate cool and warm colors before gray", () => {
   const table = fixture(); table.fields[2].options = [];
   const ui = mount(table);
   click(ui.root.querySelectorAll(".tb-header-menu")[2]);
   shownMenus.at(-1)!.items.find((item) => item.title === "Edit column")!.action!({});
   const editor = document.querySelector<HTMLElement>(".tb-column-editor")!;
-  const addedCount = OPTION_COLORS.length + 2;
+  const automaticColors = ["yellow", "blue", "orange", "green", "pink", "cyan", "red", "purple", "gray"];
+  const addedCount = automaticColors.length + 2;
   for (let index = 0; index < addedCount; index++) click(byEditorName(editor, "Add option"));
   const colors = [...editor.querySelectorAll<HTMLButtonElement>(".tb-option-color-trigger")]
     .map((trigger) => OPTION_COLORS.find((color) => trigger.classList.contains(`tb-color-${color}`)));
-  assert.deepEqual(colors, Array.from({ length: addedCount }, (_, index) => OPTION_COLORS[index % OPTION_COLORS.length]));
+  assert.deepEqual(colors, Array.from({ length: addedCount }, (_, index) => automaticColors[index % automaticColors.length]));
   click(byEditorName(editor, "Cancel"));
   ui.cleanup();
 });
@@ -6362,70 +6464,92 @@ test("[fields] date display format edits preserve the stored date-time value", a
   assert.equal(ui.root.querySelector('td[data-field-id="' + field.id + '"] .tb-date-label')?.textContent, "21:53");
   ui.cleanup();
 });
-test("[fields][localization] adding a multi-choice option through the panel supports cancellation and stores a flat option ID list", async () => {
+test("[fields][localization] multi-choice search offers inline creation and preserves existing selections", async () => {
   try {
     for (const language of ["en", "zh-CN"]) {
-      setLanguage(language); const ui = mount(); const originalField = ui.table.fields[2];
-      const add = () => {
-        const panel = openMultiChoicePanel(ui.root, originalField.id);
-        [...panel.querySelectorAll<HTMLButtonElement>(".tb-multiselect-action")].find((button) => button.textContent === t("New option…"))!.click();
-        assert.equal(panel.isConnected, false);
-        const modal = document.querySelector<HTMLElement>(".tb-option-name-modal")!;
-        assert.ok(modal, "new options use the compact name form");
-        assert.equal(modal.querySelector("label"), null, "the single field has no redundant visible label");
-        const input = byLabel(modal, t("Option name")) as HTMLInputElement;
+      setLanguage(language);
+      const ui = mount(); const field = ui.table.fields[2];
+      try {
+        let panel = openChoicePanel(ui.root, field.id);
+        const input = choiceSearch(panel, "  Not added  ");
         assert.equal(document.activeElement, input);
-        [input, byLabel(modal, t("Cancel")), byLabel(modal, t("Add"))].forEach((element) => {
-          assert.equal(element.hasAttribute("aria-label"), false);
-          assert.equal(element.hasAttribute("title"), false);
-          assert.ok(element.getAttribute("aria-labelledby"), "input and actions remain accessible without tooltip attributes");
-        });
-        return input;
-      };
-      try {
-        const cancelled = add(); assert.ok(cancelled); cancelled.value = "Not added";
-        click(byLabel(document.body, t("Cancel"))); await settle();
-        assert.equal(ui.saved(), null); assert.equal(originalField.options!.length, 2);
-        const input = add(); input.value = "C"; click(byLabel(document.body, t("Add")));
-        await waitForCondition(() => ui.saved()?.fields[2].options?.length === 3, "new multi-choice option save");
-        const field = ui.saved()!.fields[2]; const values = ui.saved()!.records[0].values[field.id] as string[];
-        assert.deepEqual(values, field.options!.map((option) => option.id)); assert.ok(values.every((value) => typeof value === "string"));
-        assert.equal(field.options!.at(-1)!.label, "C"); assert.equal(field.options!.at(-1)!.color, OPTION_COLORS[2]);
-        const panel = openMultiChoicePanel(ui.root, field.id);
-        assert.deepEqual([...panel.querySelectorAll(".tb-multiselect-option-label")].map((label) => label.textContent), ["A", "B", "C"]);
-        assert.deepEqual([...panel.querySelectorAll("[role='menuitemcheckbox']")].map((button) => button.getAttribute("aria-checked")), ["true", "true", "true"]);
-      } finally {
-        document.querySelector(".tb-dialog")?.closest(".modal")?.querySelector<HTMLButtonElement>(".modal-close-button")?.click();
-        ui.cleanup();
-      }
-    }
-  } finally { setLanguage("en"); }
-});
-test("[fields][localization] the single-choice new-option form cancels and submits a trimmed name", async () => {
-  try {
-    for (const language of ["en", "zh-CN"]) {
-      setLanguage(language); const ui = mount(); const field = ui.table.fields[1];
-      const open = () => {
-        const cell = ui.root.querySelector<HTMLTableCellElement>(`td[data-field-id="${field.id}"]`)!;
-        click(cell); click(cell.querySelector(".tb-cell-action")!);
-        shownMenus.at(-1)!.items.find((item) => item.title === t("New option…"))!.action!({});
-        const modal = document.querySelector<HTMLElement>(".tb-option-name-modal")!;
-        assert.ok(modal);
-        return modal;
-      };
-      try {
-        let modal = open(); click(byLabel(modal, t("Cancel"))); await settle();
+        assert.equal(byLabel(panel, t("Search or create an option…")), input);
+        assert.equal(input.hasAttribute("title"), false);
+        const press = (key: string, isComposing = false) => {
+          document.activeElement!.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, isComposing, bubbles: true, cancelable: true }));
+        };
+        const add = byEditorName(panel, t("Create “{name}”", { name: "Not added" }));
+        assert.equal(panel.querySelectorAll(".tb-choice-picker-option").length, 0);
+        press("Enter", true);
+        assert.equal(document.activeElement, input, "IME confirmation must not activate the create action");
+        press("Enter");
+        assert.equal(document.activeElement, add, "Enter in the search field only focuses the create action");
+        press("Escape"); await settle();
+        assert.equal(panel.isConnected, false);
         assert.equal(ui.saved(), null);
-        modal = open(); (byLabel(modal, t("Option name")) as HTMLInputElement).value = "  New choice  ";
-        modal.querySelector("form")!.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
-        await waitForCondition(() => ui.saved()?.fields[1].options?.length === 3, "single-choice new option submission");
-        const added = ui.saved()!.fields[1].options!.at(-1)!;
-        assert.equal(added.label, "New choice");
-        assert.equal(ui.saved()!.records[0].values[field.id], added.id);
-        assert.equal(document.querySelector(".tb-option-name-modal"), null);
+
+        panel = openChoicePanel(ui.root, field.id);
+        choiceSearch(panel, " c ");
+        click(byEditorName(panel, t("Create “{name}”", { name: "c" })));
+        await waitForCondition(() => ui.saved()?.fields[2].options?.length === 3, "new multi-choice option save");
+        const stored = ui.saved()!.fields[2];
+        assert.deepEqual(ui.saved()!.records[0].values[field.id], stored.options!.map((option) => option.id));
+        assert.equal(stored.options!.at(-1)!.label, "c");
+        assert.equal(stored.options!.at(-1)!.color, "orange");
+        assert.equal(panel.isConnected, true);
+        assert.equal(panel.querySelector("input")!.value, "");
+        assert.deepEqual([...panel.querySelectorAll(".tb-choice-picker-option-label")].map((label) => label.textContent), ["A", "B", "c"]);
+        assert.deepEqual([...panel.querySelectorAll(".tb-choice-picker-option")].map((button) => button.getAttribute("aria-pressed")), ["true", "true", "true"]);
       } finally { ui.cleanup(); }
     }
   } finally { setLanguage("en"); }
+});
+test("[fields][interaction] single-choice search filters, reuses an exact match, and creates only when activated", async () => {
+  const ui = mount(); const field = ui.table.fields[1];
+  try {
+    let panel = openChoicePanel(ui.root, field.id);
+    const available = () => [...panel.querySelectorAll(".tb-choice-picker-option-label")].map((label) => label.textContent);
+    choiceSearch(panel, "a");
+    assert.deepEqual(available(), ["MAC"]);
+    assert.ok(byEditorName(panel, t("Create “{name}”", { name: "a" })));
+    choiceSearch(panel, "  mac ");
+    assert.deepEqual(available(), ["MAC"]);
+    assert.deepEqual([...panel.querySelectorAll(".tb-choice-picker-action")].map((button) => button.textContent), ["Clear", "Edit options…"]);
+    click(byEditorName(panel, "MAC")); await settle();
+    assert.equal(ui.saved()?.fields[1].options?.length, 2);
+    assert.equal(ui.saved()?.records[0].values[field.id], field.options![1].id);
+    assert.equal(panel.isConnected, false);
+
+    panel = openChoicePanel(ui.root, field.id);
+    choiceSearch(panel, "   ");
+    assert.deepEqual(available(), ["PC", "MAC"]);
+    choiceSearch(panel, "  New choice  ");
+    click(byEditorName(panel, t("Create “{name}”", { name: "New choice" })));
+    await waitForCondition(() => ui.saved()?.fields[1].options?.length === 3, "single-choice inline creation");
+    const added = ui.saved()!.fields[1].options!.at(-1)!;
+    assert.equal(added.label, "New choice");
+    assert.equal(ui.saved()!.records[0].values[field.id], added.id);
+    assert.equal(panel.isConnected, false);
+  } finally { ui.cleanup(); }
+});
+test("[fields][interaction] the mobile choice panel leaves search unfocused until tapped", () => {
+  const previousMobile = Platform.isMobile;
+  Platform.isMobile = true;
+  const ui = mount();
+  try {
+    for (const field of ui.table.fields.slice(1, 3)) {
+      const panel = openChoicePanel(ui.root, field.id);
+      assert.equal(document.activeElement, panel.querySelector(".tb-choice-picker-option"));
+      const input = panel.querySelector<HTMLInputElement>("input")!;
+      input.focus();
+      assert.equal(document.activeElement, input);
+      choiceSearch(panel, "New for touch");
+      assert.ok(byEditorName(panel, t("Create “{name}”", { name: "New for touch" })));
+      input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      assert.equal(panel.isConnected, false);
+    }
+    assert.equal(ui.saved(), null);
+  } finally { ui.cleanup(); Platform.isMobile = previousMobile; }
 });
 test("[interaction][records] row paste preserves unknown values and a newer copy made during its save", async () => {
   const source = mount(); const table = fixture();
@@ -6637,6 +6761,8 @@ test("[localization] Chinese renderer translates toolbar, menus, option colors a
       return !!labelId && document.getElementById(labelId)?.textContent?.includes("绿色");
     }));
     assert.equal(colorLabel("purple"), "紫色");
+    assert.equal(colorLabel("blue-medium"), "中蓝色");
+    assert.equal(colorLabel("blue-dark"), "深蓝色");
     const input = document.querySelector<HTMLInputElement>(".tb-option-name")!; input.value = "桌面"; input.dispatchEvent(new dom.window.Event("input"));
     click(byEditorName(document.body, "保存")); await settle();
     assert.equal(ui.saved()!.fields[1].options![0].id, ui.table.fields[1].options![0].id);
